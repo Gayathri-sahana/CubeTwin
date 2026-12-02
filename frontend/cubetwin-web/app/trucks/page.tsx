@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
   Loader2,
   Pencil,
   Plus,
@@ -23,15 +24,13 @@ import {
   type TruckInput,
   type TruckStatus,
 } from "@/lib/types/truck";
+import TruckCapacityBar from "@/components/trucks/TruckCapacityBar";
+import TruckDetails from "@/components/trucks/TruckDetails";
 import TruckForm from "@/components/trucks/TruckForm";
 import TruckStatusBadge from "@/components/trucks/TruckStatusBadge";
 
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
-}
-
-function kg(value: number) {
-  return `${value.toLocaleString()} kg`;
 }
 
 export default function TrucksPage() {
@@ -46,6 +45,7 @@ export default function TrucksPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingTruck, setEditingTruck] = useState<Truck | null>(null);
+  const [viewingTruck, setViewingTruck] = useState<Truck | null>(null);
   const [deletingTruck, setDeletingTruck] = useState<Truck | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -293,16 +293,14 @@ export default function TrucksPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-sm">
+            <table className="w-full min-w-[1040px] text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
                   <th className="py-2 pr-4 font-medium">Truck Code</th>
                   <th className="py-2 pr-4 font-medium">Registration</th>
                   <th className="py-2 pr-4 font-medium">Type</th>
                   <th className="py-2 pr-4 font-medium">Dimensions (L × W × H)</th>
-                  <th className="py-2 pr-4 font-medium">Max Capacity</th>
-                  <th className="py-2 pr-4 font-medium">Assigned Weight</th>
-                  <th className="py-2 pr-4 font-medium">Remaining</th>
+                  <th className="py-2 pr-4 font-medium">Capacity</th>
                   <th className="py-2 pr-4 font-medium">Parcels</th>
                   <th className="py-2 pr-4 font-medium">Status</th>
                   <th className="py-2 text-right font-medium">Actions</th>
@@ -311,19 +309,40 @@ export default function TrucksPage() {
               <tbody className="divide-y divide-slate-100">
                 {visibleTrucks.map((t) => (
                   <tr key={t.id} className="hover:bg-slate-50">
-                    <td className="whitespace-nowrap py-3 pr-4 font-medium text-slate-900">{t.truckCode}</td>
+                    <td className="whitespace-nowrap py-3 pr-4">
+                      <button
+                        type="button"
+                        onClick={() => setViewingTruck(t)}
+                        className="font-medium text-blue-600 hover:underline"
+                      >
+                        {t.truckCode}
+                      </button>
+                    </td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{t.registrationNumber}</td>
                     <td className="py-3 pr-4 text-slate-700">{t.truckType}</td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
                       {t.length} × {t.width} × {t.height} m
                     </td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{kg(t.maxWeightCapacity)}</td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{kg(t.assignedWeight)}</td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{kg(t.remainingWeight)}</td>
+                    <td className="py-3 pr-4">
+                      <TruckCapacityBar
+                        assignedWeight={t.assignedWeight}
+                        maxWeightCapacity={t.maxWeightCapacity}
+                        remainingWeight={t.remainingWeight}
+                        compact
+                      />
+                    </td>
                     <td className="py-3 pr-4 text-slate-700">{t.parcelCount}</td>
                     <td className="py-3 pr-4"><TruckStatusBadge status={t.status} /></td>
                     <td className="py-3">
                       <div className="flex justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setViewingTruck(t)}
+                          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          aria-label={`View details for ${t.truckCode}`}
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditForm(t)}
@@ -357,6 +376,14 @@ export default function TrucksPage() {
           truck={editingTruck}
           onSave={saveTruck}
           onCancel={closeForm}
+        />
+      )}
+
+      {viewingTruck && (
+        <TruckDetails
+          key={viewingTruck.id}
+          truck={viewingTruck}
+          onClose={() => setViewingTruck(null)}
         />
       )}
 

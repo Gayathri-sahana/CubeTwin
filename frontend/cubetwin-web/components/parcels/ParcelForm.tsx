@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { X } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Loader2, X } from "lucide-react";
 import { parcelStatuses, type Parcel, type ParcelInput, type ParcelStatus } from "@/lib/types/parcel";
-import { truckOptions } from "@/lib/data/parcels";
+import { getTrucks } from "@/lib/api/trucks";
+import { truckStatusLabels, type Truck } from "@/lib/types/truck";
 
 type ParcelFormProps = {
   parcel: Parcel | null; // null = adding a new parcel
@@ -55,9 +56,64 @@ export default function ParcelForm({
   const [fragile, setFragile] = useState(parcel?.fragile ?? false);
   const [status, setStatus] = useState<ParcelStatus>(parcel?.status ?? "Received");
   const [truckId, setTruckId] = useState(parcel?.truckId ?? "");
+  const [trucks, setTrucks] = useState<Truck[]>([]);
+  const [trucksLoading, setTrucksLoading] = useState(true);
+  const [trucksError, setTrucksError] = useState("");
   const [errors, setErrors] = useState<FormErrors>({});
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState("");
+
+  // Load trucks from the backend API whenever the form opens.
+  useEffect(() => {
+    let cancelled = false;
+    getTrucks()
+      .then((data) => {
+        if (!cancelled) {
+          setTrucks(data);
+          setTrucksError("");
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setTrucksError(
+            error instanceof Error ? error.message : "Could not load trucks.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTrucksLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function retryLoadTrucks() {
+    setTrucksLoading(true);
+    setTrucksError("");
+    try {
+      setTrucks(await getTrucks());
+    } catch (error) {
+      setTrucksError(
+        error instanceof Error ? error.message : "Could not load trucks.",
+      );
+    } finally {
+      setTrucksLoading(false);
+    }
+  }
+
+  const assignedTruckCode = parcel?.truckId ?? null;
+  const assignedTruckInList =
+    assignedTruckCode !== null &&
+    trucks.some((t) => t.truckCode === assignedTruckCode);
+  const selectedTruck = trucks.find((t) => t.truckCode === truckId) ?? null;
+
+  function formatTruckOption(truck: Truck) {
+    const statusLabel = truckStatusLabels[truck.status];
+    const remaining = `${truck.remainingWeight.toLocaleString()} kg remaining`;
+    const isCurrent = assignedTruckCode !== null && truck.truckCode === assignedTruckCode;
+    return `${truck.truckCode} (${truck.registrationNumber}) — ${statusLabel} · ${remaining}${isCurrent ? " · Current" : ""}`;
+  }
 
   function isPositive(value: string) {
     const n = Number(value);
@@ -120,7 +176,7 @@ export default function ParcelForm({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-900/50" onClick={onCancel} aria-hidden="true" />
+      <div className="absolute inset-0 bg-slate-900/50" onClick={() => !saving && onCancel()} aria-hidden="true" />
       <form
         onSubmit={handleSubmit}
         noValidate
@@ -174,18 +230,59 @@ export default function ParcelForm({
               ))}
             </select>
           </Field>
-          <Field label="Truck assignment">
-            <select className={inputClass} value={truckId} onChange={(e) => setTruckId(e.target.value)}>
-              <option value="">Unassigned</option>
-              {truckOptions.map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-          </Field>
-          <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2">
+          <label className="flex items-center gap-2 self-end pb-2.5 text-sm text-slate-700">
             <input type="checkbox" checked={fragile} onChange={(e) => setFragile(e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
             Fragile parcel
           </label>
+          <div className="sm:col-span-2">
+            <Field label="Truck assignment">
+              <select
+                className={`${inputClass} disabled:bg-slate-50 disabled:text-slate-500`}
+                value={truckId}
+                onChange={(e) => setTruckId(e.target.value)}
+                disabled={trucksLoading || saving}
+              >
+                <option value="">
+                  {trucksLoading && !truckId ? "Loading trucks..." : "Unassigned"}
+                </option>
+                {assignedTruckCode && !assignedTruckInList && (
+                  <option value={assignedTruckCode}>
+                    {assignedTruckCode} (Current assignment)
+                  </option>
+                )}
+                {trucks.map((t) => (
+                  <option key={t.id} value={t.truckCode}>
+                    {formatTruckOption(t)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {trucksLoading ? (
+              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading trucks...
+              </p>
+            ) : trucksError ? (
+              <div role="alert" className="mt-1.5 flex items-center justify-between gap-2 text-xs text-red-600">
+                <span>Could not load trucks: {trucksError}</span>
+                <button
+                  type="button"
+                  onClick={retryLoadTrucks}
+                  className="shrink-0 font-medium underline hover:text-red-700"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : trucks.length === 0 ? (
+              <p className="mt-1.5 text-xs text-slate-500">
+                No trucks available yet. Add a truck in Truck Management to assign parcels.
+              </p>
+            ) : selectedTruck ? (
+              <p className="mt-1.5 text-xs text-slate-500">
+                {selectedTruck.truckType} · Status: {truckStatusLabels[selectedTruck.status]} · Remaining capacity: {selectedTruck.remainingWeight.toLocaleString()} kg (of {selectedTruck.maxWeightCapacity.toLocaleString()} kg max)
+              </p>
+            ) : null}
+          </div>
         </div>
 
         {serverError && (
