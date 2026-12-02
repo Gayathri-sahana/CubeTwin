@@ -1,0 +1,83 @@
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using CubeTwin.Api.Data;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Controllers. Enums (like parcel status) are sent and read as text, e.g. "Received".
+builder.Services
+    .AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(
+            new JsonStringEnumConverter(allowIntegerValues: false));
+    });
+
+builder.Services.AddOpenApi();
+
+// Database. The connection string comes from configuration (user secrets or the
+// ConnectionStrings__DefaultConnection environment variable). It is never hardcoded.
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "";
+builder.Services.AddDbContext<CubeTwinDbContext>(options =>
+    options.UseNpgsql(connectionString));
+
+// CORS. Add the production frontend URL to Cors:AllowedOrigins in configuration later.
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? ["http://localhost:3000"];
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("Frontend", policy =>
+        policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod());
+});
+
+var app = builder.Build();
+
+// Return a generic error to clients. Details are only written to the server log.
+app.UseExceptionHandler(errorApp =>
+{
+    errorApp.Run(async context =>
+    {
+        var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+        var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+        logger.LogError(exception, "Unhandled error while processing {Path}", context.Request.Path);
+
+        var isDatabaseError = string.IsNullOrWhiteSpace(connectionString)
+            || exception is DbUpdateException or System.Data.Common.DbException
+            || exception?.InnerException is System.Data.Common.DbException;
+
+        context.Response.StatusCode = isDatabaseError
+            ? StatusCodes.Status503ServiceUnavailable
+            : StatusCodes.Status500InternalServerError;
+
+        await context.Response.WriteAsJsonAsync(new ProblemDetails
+        {
+            Status = context.Response.StatusCode,
+            Title = isDatabaseError ? "Database unavailable" : "Unexpected server error",
+            Detail = isDatabaseError
+                ? "The database could not complete the request. Please try again later."
+                : "Something went wrong. Please try again later."
+        });
+    });
+});
+
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/openapi/v1.json", "CubeTwin API v1");
+        options.RoutePrefix = "swagger";
+    });
+}
+else
+{
+    app.UseHttpsRedirection();
+}
+
+app.UseCors("Frontend");
+app.UseAuthorization();
+app.MapControllers();
+
+app.Run();
