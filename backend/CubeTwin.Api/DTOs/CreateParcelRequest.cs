@@ -29,7 +29,7 @@ public class CreateParcelRequest
 
     public bool Fragile { get; set; }
 
-    [Required(ErrorMessage = "Status is required (Received, Sorted, Loading, Loaded, Exception).")]
+    [Required(ErrorMessage = "Status is required (Received, Sorted, Loading, Loaded, Delivered, Exception).")]
     public ParcelStatus? Status { get; set; }
 
     [StringLength(20)]

@@ -35,19 +35,22 @@ public class ParcelRegistrationService : IParcelRegistrationService
     private readonly IParcelDimensionService _dimensions;
     private readonly IParcelDetectionService _detection;
     private readonly IPythonVisionClient? _pythonVision;
+    private readonly IControlTowerNotificationService? _notifications;
 
     public ParcelRegistrationService(
         CubeTwinDbContext db,
         IImageStorageService storage,
         IParcelDimensionService dimensions,
         IParcelDetectionService detection,
-        IPythonVisionClient? pythonVision = null)
+        IPythonVisionClient? pythonVision = null,
+        IControlTowerNotificationService? notifications = null)
     {
         _db = db;
         _storage = storage;
         _dimensions = dimensions;
         _detection = detection;
         _pythonVision = pythonVision;
+        _notifications = notifications;
     }
 
     public async Task<ConveyorVisionDashboardDto> GetDashboardAsync(CancellationToken ct = default)
@@ -165,6 +168,16 @@ public class ParcelRegistrationService : IParcelRegistrationService
         _db.Parcels.Add(parcel);
         await _db.SaveChangesAsync(ct);
 
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelCreated",
+                "Parcel",
+                parcel.Id,
+                $"Manual parcel {parcel.TrackingNumber} registered.",
+                DateTime.UtcNow), ct);
+        }
+
         return MapToResponse(parcel);
     }
 
@@ -208,6 +221,16 @@ public class ParcelRegistrationService : IParcelRegistrationService
         _db.Parcels.Add(parcel);
         await _db.SaveChangesAsync(ct);
 
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelCreated",
+                "Parcel",
+                parcel.Id,
+                $"Image draft parcel {parcel.TrackingNumber} created.",
+                DateTime.UtcNow), ct);
+        }
+
         return MapToResponse(parcel);
     }
 
@@ -247,6 +270,17 @@ public class ParcelRegistrationService : IParcelRegistrationService
         parcel.UpdatedAtUtc = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelMeasurementsEstimated",
+                "Parcel",
+                parcel.Id,
+                $"Image processed for parcel {parcel.TrackingNumber}.",
+                DateTime.UtcNow), ct);
+        }
+
         return MapToResponse(parcel);
     }
 
@@ -266,6 +300,17 @@ public class ParcelRegistrationService : IParcelRegistrationService
         parcel.UpdatedAtUtc = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelMeasurementsUpdated",
+                "Parcel",
+                parcel.Id,
+                $"Estimated measurements updated for parcel {parcel.TrackingNumber}.",
+                DateTime.UtcNow), ct);
+        }
+
         return MapToResponse(parcel);
     }
 
@@ -286,6 +331,17 @@ public class ParcelRegistrationService : IParcelRegistrationService
         parcel.UpdatedAtUtc = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelMeasurementsVerified",
+                "Parcel",
+                parcel.Id,
+                $"Measurements verified for parcel {parcel.TrackingNumber}.",
+                DateTime.UtcNow), ct);
+        }
+
         return MapToResponse(parcel);
     }
 

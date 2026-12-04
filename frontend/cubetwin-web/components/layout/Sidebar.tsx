@@ -31,7 +31,7 @@ const navItems: NavItem[] = [
   { label: "3D Load Planner", icon: Boxes, href: "/load-planner" },
   { label: "Fleet & Routes", icon: Route },
   { label: "Alerts & Operations", icon: AlertTriangle },
-  { label: "AI Control Tower", icon: Bot },
+  { label: "AI Control Tower", icon: Bot, href: "/control-tower" },
   { label: "Reports & Analytics", icon: BarChart3 },
 ];
 

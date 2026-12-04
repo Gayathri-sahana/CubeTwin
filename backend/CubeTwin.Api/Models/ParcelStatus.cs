@@ -7,5 +7,6 @@ public enum ParcelStatus
     Sorted,
     Loading,
     Loaded,
+    Delivered,
     Exception
 }

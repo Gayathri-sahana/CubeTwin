@@ -12,10 +12,14 @@ namespace CubeTwin.Api.Controllers;
 public class TrucksController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IControlTowerNotificationService? _notifications;
 
-    public TrucksController(CubeTwinDbContext db)
+    public TrucksController(
+        CubeTwinDbContext db,
+        IControlTowerNotificationService? notifications = null)
     {
         _db = db;
+        _notifications = notifications;
     }
 
     // GET /api/trucks
@@ -66,6 +70,17 @@ public class TrucksController : ControllerBase
         }
 
         var responses = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == truck.Id));
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "TruckCreated",
+                "Truck",
+                truck.Id,
+                $"Truck {truck.TruckCode} created.",
+                DateTime.UtcNow));
+        }
+
         return CreatedAtAction(nameof(GetById), new { id = truck.Id }, responses[0]);
     }
 
@@ -115,6 +130,7 @@ public class TrucksController : ControllerBase
             });
         }
 
+        var previousStatus = truck.Status;
         CopyValues(request, truck);
         try
         {
@@ -128,6 +144,18 @@ public class TrucksController : ControllerBase
         }
 
         var responses = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == id));
+
+        if (_notifications is not null)
+        {
+            var eventType = previousStatus != truck.Status ? "TruckStatusChanged" : "TruckUpdated";
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                eventType,
+                "Truck",
+                truck.Id,
+                $"Truck {truck.TruckCode} updated (status: {truck.Status}).",
+                DateTime.UtcNow));
+        }
+
         return responses[0];
     }
 
@@ -152,6 +180,17 @@ public class TrucksController : ControllerBase
 
         _db.Trucks.Remove(truck);
         await _db.SaveChangesAsync();
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "TruckDeleted",
+                "Truck",
+                truck.Id,
+                $"Truck {truck.TruckCode} deleted.",
+                DateTime.UtcNow));
+        }
+
         return NoContent();
     }
 

@@ -22,11 +22,16 @@ public class LoadPlanService : ILoadPlanService
 {
     private readonly CubeTwinDbContext _db;
     private readonly ILoadPackingService _packing;
+    private readonly IControlTowerNotificationService? _notifications;
 
-    public LoadPlanService(CubeTwinDbContext db, ILoadPackingService packing)
+    public LoadPlanService(
+        CubeTwinDbContext db,
+        ILoadPackingService packing,
+        IControlTowerNotificationService? notifications = null)
     {
         _db = db;
         _packing = packing;
+        _notifications = notifications;
     }
 
     public async Task<LoadPlanResponse> GenerateAsync(GenerateLoadPlanRequest request, CancellationToken ct = default)
@@ -152,6 +157,16 @@ public class LoadPlanService : ILoadPlanService
         _db.LoadingPlans.Add(plan);
         await _db.SaveChangesAsync(ct);
 
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "LoadingPlanCreated",
+                "LoadingPlan",
+                plan.Id,
+                $"Loading plan {plan.PlanCode} saved as Draft.",
+                DateTime.UtcNow), ct);
+        }
+
         return MapToResponse(plan, truck, parcelLookup);
     }
 
@@ -261,6 +276,16 @@ public class LoadPlanService : ILoadPlanService
             if (tx is not null)
                 await tx.CommitAsync(ct);
 
+            if (_notifications is not null)
+            {
+                await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                    "LoadingPlanConfirmed",
+                    "LoadingPlan",
+                    plan.Id,
+                    $"Loading plan {plan.PlanCode} confirmed for truck {truck.TruckCode}.",
+                    DateTime.UtcNow), ct);
+            }
+
             return MapToResponse(plan);
         }
         catch
@@ -281,6 +306,16 @@ public class LoadPlanService : ILoadPlanService
 
         _db.LoadingPlans.Remove(plan);
         await _db.SaveChangesAsync(ct);
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "LoadingPlanDeleted",
+                "LoadingPlan",
+                plan.Id,
+                $"Draft loading plan {plan.PlanCode} deleted.",
+                DateTime.UtcNow), ct);
+        }
     }
 
     private async Task<string> GeneratePlanCodeAsync(CancellationToken ct)

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using CubeTwin.Api.Data;
+using CubeTwin.Api.Hubs;
 using CubeTwin.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -17,6 +18,7 @@ builder.Services
     });
 
 builder.Services.AddOpenApi();
+builder.Services.AddSignalR();
 
 // Database. The connection string comes from configuration (user secrets or the
 // ConnectionStrings__DefaultConnection environment variable). It is never hardcoded.
@@ -37,6 +39,18 @@ builder.Services.AddScoped<ILoadPlanService, LoadPlanService>();
 builder.Services.AddScoped<IParcelDimensionService, ParcelDimensionService>();
 builder.Services.AddScoped<IParcelDetectionService, ParcelDetectionService>();
 builder.Services.AddScoped<IParcelRegistrationService, ParcelRegistrationService>();
+builder.Services.Configure<ControlTowerOptions>(
+    builder.Configuration.GetSection(ControlTowerOptions.SectionName));
+builder.Services.Configure<ControlTowerLlmOptions>(
+    builder.Configuration.GetSection(ControlTowerLlmOptions.SectionName));
+builder.Services.AddSingleton<ControlTowerContextBuilder>();
+builder.Services.AddSingleton<ControlTowerLlmValidator>();
+builder.Services.AddSingleton<ControlTowerLlmCache>();
+builder.Services.AddHttpClient<ILlmControlTowerProvider, GeminiControlTowerProvider>();
+builder.Services.AddSingleton<IControlTowerExplanationService, ControlTowerExplanationService>();
+builder.Services.AddSingleton<IControlTowerOperationalBriefService, ControlTowerOperationalBriefService>();
+builder.Services.AddSingleton<IControlTowerNotificationService, ControlTowerNotificationService>();
+builder.Services.AddScoped<IControlTowerAnalyzerService, ControlTowerAnalyzerService>();
 
 // CORS. Add the production frontend URL to Cors:AllowedOrigins in configuration later.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
@@ -44,7 +58,7 @@ var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Frontend", policy =>
-        policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod());
+        policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials());
 });
 
 var app = builder.Build();
@@ -94,5 +108,6 @@ else
 app.UseCors("Frontend");
 app.UseAuthorization();
 app.MapControllers();
+app.MapHub<ControlTowerHub>("/hubs/control-tower");
 
 app.Run();

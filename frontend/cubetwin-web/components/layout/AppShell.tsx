@@ -32,11 +32,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
               subtitle: "Volumetric Cargo Optimization",
               mode: "live-db" as const,
             }
-          : {
-            title: "Overview Dashboard",
-            subtitle: "Smart Hub Logistics Operations",
-            mode: "sample-overview" as const,
-          };
+          : pathname.startsWith("/control-tower")
+            ? {
+                title: "AI Control Tower",
+                subtitle: "Operational Intelligence & Exception Monitoring",
+                mode: "live-ai" as const,
+              }
+            : {
+              title: "Overview Dashboard",
+              subtitle: "Live Operational KPIs & Hub Summary",
+              mode: "live-db" as const,
+            };
 
   return (
     <div className="min-h-screen bg-slate-50">

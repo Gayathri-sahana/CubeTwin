@@ -213,5 +213,37 @@ public class ControllersUnitTests
         Assert.Equal(10m, parcelResp.WeightKg);
         Assert.Equal("TRK-EXISTING", parcelResp.TruckId);
     }
+
+    [Fact]
+    public async Task ParcelsController_ReadsDeliveredParcelStatusWithoutError()
+    {
+        await using var db = CreateInMemoryDb();
+        var deliveredStatus = Enum.Parse<ParcelStatus>("Delivered");
+
+        var deliveredParcel = new Parcel
+        {
+            Id = Guid.NewGuid(),
+            TrackingNumber = "DLV-1001",
+            Destination = "Bengaluru",
+            Length = 0.30m,
+            Width = 0.20m,
+            Height = 0.15m,
+            Weight = 5m,
+            DeliverySequence = 1,
+            Fragile = false,
+            Status = deliveredStatus,
+            MeasurementStatus = MeasurementStatus.MANUAL,
+            TruckId = "TRK-104"
+        };
+
+        db.Parcels.Add(deliveredParcel);
+        await db.SaveChangesAsync();
+
+        var parcelsController = new ParcelsController(db);
+        var all = (await parcelsController.GetAll()).Value!;
+        var fetched = Assert.Single(all);
+        Assert.Equal(ParcelStatus.Delivered, fetched.Status);
+        Assert.Equal("DLV-1001", fetched.TrackingNumber);
+    }
 }
 

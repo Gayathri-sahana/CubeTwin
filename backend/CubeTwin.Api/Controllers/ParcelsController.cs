@@ -12,10 +12,14 @@ namespace CubeTwin.Api.Controllers;
 public class ParcelsController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IControlTowerNotificationService? _notifications;
 
-    public ParcelsController(CubeTwinDbContext db)
+    public ParcelsController(
+        CubeTwinDbContext db,
+        IControlTowerNotificationService? notifications = null)
     {
         _db = db;
+        _notifications = notifications;
     }
 
     // GET /api/parcels
@@ -71,6 +75,16 @@ public class ParcelsController : ControllerBase
             throw;
         }
 
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelCreated",
+                "Parcel",
+                parcel.Id,
+                $"Parcel {parcel.TrackingNumber} registered.",
+                DateTime.UtcNow));
+        }
+
         return CreatedAtAction(nameof(GetById), new { id = parcel.Id }, ParcelResponse.FromParcel(parcel));
     }
 
@@ -91,6 +105,7 @@ public class ParcelsController : ControllerBase
         var (truckError, truckCode) = await CheckTruck(request, id);
         if (truckError is not null) return truckError;
 
+        var previousStatus = parcel.Status;
         CopyValues(request, parcel);
         parcel.TruckId = truckCode;
         try
@@ -102,6 +117,17 @@ public class ParcelsController : ControllerBase
             if (await TrackingNumberExists(trackingNumber, id))
                 return DuplicateTrackingNumber(trackingNumber);
             throw;
+        }
+
+        if (_notifications is not null)
+        {
+            var eventType = previousStatus != parcel.Status ? "ParcelStatusChanged" : "ParcelUpdated";
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                eventType,
+                "Parcel",
+                parcel.Id,
+                $"Parcel {parcel.TrackingNumber} updated (status: {parcel.Status}).",
+                DateTime.UtcNow));
         }
 
         return ParcelResponse.FromParcel(parcel);
@@ -116,6 +142,17 @@ public class ParcelsController : ControllerBase
 
         _db.Parcels.Remove(parcel);
         await _db.SaveChangesAsync();
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelDeleted",
+                "Parcel",
+                parcel.Id,
+                $"Parcel {parcel.TrackingNumber} deleted.",
+                DateTime.UtcNow));
+        }
+
         return NoContent();
     }
 

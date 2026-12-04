@@ -88,28 +88,57 @@ export default function LoadPlannerPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getTrucks(), getLoadPlannerReadyParcels(), getLoadPlans()])
-      .then(([truckList, readyList, planList]) => {
+    Promise.allSettled([
+      getTrucks(),
+      getLoadPlannerReadyParcels(),
+      getLoadPlans(),
+    ])
+      .then(([trucksRes, readyRes, plansRes]) => {
         if (cancelled) return;
-        setTrucks(truckList);
-        setEligibleParcels(readyList);
-        setSavedPlans(planList);
-        const firstAvailable =
-          truckList.find((t) => t.status !== "Maintenance")?.id ??
-          truckList[0]?.id ??
-          "";
-        setSelectedTruckId(firstAvailable);
-        setSelectedParcelIds(
-          readyList.filter((p) => p.truckId === null).map((p) => p.id),
-        );
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Could not load trucks or eligible parcels.",
+        const errors: string[] = [];
+
+        if (trucksRes.status === "fulfilled") {
+          const truckList = trucksRes.value;
+          setTrucks(truckList);
+          const firstAvailable =
+            truckList.find((t) => t.status !== "Maintenance")?.id ??
+            truckList[0]?.id ??
+            "";
+          setSelectedTruckId(firstAvailable);
+        } else {
+          errors.push(
+            trucksRes.reason instanceof Error
+              ? trucksRes.reason.message
+              : "Could not load trucks.",
           );
+        }
+
+        if (readyRes.status === "fulfilled") {
+          const readyList = readyRes.value;
+          setEligibleParcels(readyList);
+          setSelectedParcelIds(
+            readyList.filter((p) => p.truckId === null).map((p) => p.id),
+          );
+        } else {
+          errors.push(
+            readyRes.reason instanceof Error
+              ? readyRes.reason.message
+              : "Could not load eligible parcels.",
+          );
+        }
+
+        if (plansRes.status === "fulfilled") {
+          setSavedPlans(plansRes.value);
+        } else {
+          errors.push(
+            plansRes.reason instanceof Error
+              ? plansRes.reason.message
+              : "Could not load saved loading plans.",
+          );
+        }
+
+        if (errors.length > 0) {
+          setError(errors.join(" "));
         }
       })
       .finally(() => {
