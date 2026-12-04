@@ -79,6 +79,119 @@ namespace CubeTwin.Api.Data.Migrations
                     b.ToTable("parcels", (string)null);
                 });
 
+            modelBuilder.Entity("CubeTwin.Api.Models.Route", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RouteCode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("RouteName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("TruckId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RouteCode")
+                        .IsUnique();
+
+                    b.HasIndex("TruckId");
+
+                    b.ToTable("routes", (string)null);
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.RouteStop", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ActualArrival")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Address")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("Destination")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("EstimatedArrival")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RouteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("SequenceNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("StopName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RouteId", "SequenceNumber")
+                        .IsUnique();
+
+                    b.ToTable("route_stops", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_route_stops_SequenceNumber_Positive", "\"SequenceNumber\" >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.RouteStopParcel", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ParcelId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RouteStopId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ParcelId");
+
+                    b.HasIndex("RouteStopId", "ParcelId")
+                        .IsUnique();
+
+                    b.ToTable("route_stop_parcels", (string)null);
+                });
+
             modelBuilder.Entity("CubeTwin.Api.Models.Truck", b =>
                 {
                     b.Property<Guid>("Id")
@@ -147,6 +260,57 @@ namespace CubeTwin.Api.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Truck");
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.Route", b =>
+                {
+                    b.HasOne("CubeTwin.Api.Models.Truck", "Truck")
+                        .WithMany()
+                        .HasForeignKey("TruckId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Truck");
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.RouteStop", b =>
+                {
+                    b.HasOne("CubeTwin.Api.Models.Route", "Route")
+                        .WithMany("Stops")
+                        .HasForeignKey("RouteId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Route");
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.RouteStopParcel", b =>
+                {
+                    b.HasOne("CubeTwin.Api.Models.Parcel", "Parcel")
+                        .WithMany()
+                        .HasForeignKey("ParcelId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CubeTwin.Api.Models.RouteStop", "RouteStop")
+                        .WithMany("StopParcels")
+                        .HasForeignKey("RouteStopId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Parcel");
+
+                    b.Navigation("RouteStop");
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.Route", b =>
+                {
+                    b.Navigation("Stops");
+                });
+
+            modelBuilder.Entity("CubeTwin.Api.Models.RouteStop", b =>
+                {
+                    b.Navigation("StopParcels");
                 });
 
             modelBuilder.Entity("CubeTwin.Api.Models.Truck", b =>

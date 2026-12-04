@@ -1,0 +1,756 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using CubeTwin.Api.Data;
+using CubeTwin.Api.DTOs;
+using CubeTwin.Api.Models;
+using RouteEntity = CubeTwin.Api.Models.Route;
+
+namespace CubeTwin.Api.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class RoutesController : ControllerBase
+{
+    private readonly CubeTwinDbContext _db;
+
+    public RoutesController(CubeTwinDbContext db)
+    {
+        _db = db;
+    }
+
+    // GET /api/routes
+    [HttpGet]
+    public async Task<ActionResult<List<RouteSummaryResponse>>> GetAll()
+    {
+        return await ToSummaryResponses(_db.Routes.AsNoTracking())
+            .OrderByDescending(r => r.CreatedAt)
+            .ThenBy(r => r.RouteCode)
+            .ToListAsync();
+    }
+
+    // GET /api/routes/{id}
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<RouteDetailResponse>> GetById(Guid id)
+    {
+        var route = await GetDetailResponse(id);
+        if (route is null) return NotFound(RouteNotFoundProblem(id));
+        return route;
+    }
+
+    // POST /api/routes
+    [HttpPost]
+    public async Task<ActionResult<RouteDetailResponse>> Create(CreateRouteRequest request)
+    {
+        var status = request.Status ?? RouteStatus.Planned;
+        if (!Enum.IsDefined(status))
+        {
+            ModelState.AddModelError(nameof(request.Status),
+                "Status must be one of: Planned, InProgress, Completed, Cancelled.");
+            return ValidationProblem(ModelState);
+        }
+        if (!IsActiveRouteStatus(status))
+        {
+            ModelState.AddModelError(nameof(request.Status),
+                "A new route must start with status Planned or InProgress.");
+            return ValidationProblem(ModelState);
+        }
+
+        var code = request.RouteCode.Trim().ToUpperInvariant();
+        if (await RouteCodeExists(code, null))
+            return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
+
+        var truckId = request.TruckId!.Value;
+        var (truckError, _) = await ValidateTruckForRoute(truckId, status, null, currentRouteWeight: 0);
+        if (truckError is not null) return truckError;
+
+        var now = DateTimeOffset.UtcNow;
+        var route = new RouteEntity
+        {
+            Id = Guid.NewGuid(),
+            RouteCode = code,
+            RouteName = request.RouteName.Trim(),
+            TruckId = truckId,
+            Status = status,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        _db.Routes.Add(route);
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            if (await RouteCodeExists(code, null))
+                return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
+            throw;
+        }
+
+        var detail = await GetDetailResponse(route.Id);
+        return CreatedAtAction(nameof(GetById), new { id = route.Id }, detail);
+    }
+
+    // PUT /api/routes/{id}
+    [HttpPut("{id:guid}")]
+    public async Task<ActionResult<RouteDetailResponse>> Update(Guid id, UpdateRouteRequest request)
+    {
+        if (request.Status is null || !Enum.IsDefined(request.Status.Value))
+        {
+            ModelState.AddModelError(nameof(request.Status),
+                "Status must be one of: Planned, InProgress, Completed, Cancelled.");
+            return ValidationProblem(ModelState);
+        }
+
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == id);
+        if (route is null) return NotFound(RouteNotFoundProblem(id));
+
+        if (!IsActiveRouteStatus(route.Status))
+        {
+            return ConflictProblem("Route is closed",
+                $"Route '{route.RouteCode}' is {route.Status} and cannot be modified.");
+        }
+
+        var nextStatus = request.Status.Value;
+        var transitionError = ValidateRouteStatusTransition(route.Status, nextStatus);
+        if (transitionError is not null) return transitionError;
+
+        if (nextStatus == RouteStatus.Completed)
+        {
+            var incompleteStops = await _db.RouteStops
+                .CountAsync(s => s.RouteId == id &&
+                                 (s.Status == RouteStopStatus.Pending || s.Status == RouteStopStatus.Arrived));
+            if (incompleteStops > 0)
+            {
+                return ConflictProblem("Route has incomplete stops",
+                    $"Route '{route.RouteCode}' still has {incompleteStops} stop(s) in Pending or Arrived status. " +
+                    "Mark all stops Completed or Skipped before completing the route.");
+            }
+        }
+
+        var code = request.RouteCode.Trim().ToUpperInvariant();
+        if (await RouteCodeExists(code, id))
+            return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
+
+        var currentRouteWeight = await GetRouteAssignedWeight(id);
+        var truckId = request.TruckId!.Value;
+        var (truckError, _) = await ValidateTruckForRoute(truckId, nextStatus, id, currentRouteWeight);
+        if (truckError is not null) return truckError;
+
+        route.RouteCode = code;
+        route.RouteName = request.RouteName.Trim();
+        route.TruckId = truckId;
+        route.Status = nextStatus;
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            if (await RouteCodeExists(code, id))
+                return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
+            throw;
+        }
+
+        return (await GetDetailResponse(id))!;
+    }
+
+    // DELETE /api/routes/{id}
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id)
+    {
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == id);
+        if (route is null) return NotFound(RouteNotFoundProblem(id));
+
+        if (route.Status == RouteStatus.InProgress || route.Status == RouteStatus.Completed)
+        {
+            return ConflictProblem("Route cannot be deleted",
+                $"Route '{route.RouteCode}' has status {route.Status} and cannot be deleted.");
+        }
+
+        var stopCount = await _db.RouteStops.CountAsync(s => s.RouteId == id);
+        if (stopCount > 0)
+        {
+            return ConflictProblem("Route has stops",
+                $"Route '{route.RouteCode}' still has {stopCount} stop(s). Remove all stops before deleting the route.");
+        }
+
+        _db.Routes.Remove(route);
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    // POST /api/routes/{routeId}/stops
+    [HttpPost("{routeId:guid}/stops")]
+    public async Task<ActionResult<RouteStopResponse>> AddStop(Guid routeId, CreateRouteStopRequest request)
+    {
+        var status = request.Status ?? RouteStopStatus.Pending;
+        if (!Enum.IsDefined(status))
+        {
+            ModelState.AddModelError(nameof(request.Status),
+                "Status must be one of: Pending, Arrived, Completed, Skipped.");
+            return ValidationProblem(ModelState);
+        }
+        if (status == RouteStopStatus.Completed || status == RouteStopStatus.Skipped)
+        {
+            ModelState.AddModelError(nameof(request.Status),
+                "A new stop must start with status Pending or Arrived.");
+            return ValidationProblem(ModelState);
+        }
+
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
+        if (route is null) return NotFound(RouteNotFoundProblem(routeId));
+
+        if (!IsActiveRouteStatus(route.Status))
+        {
+            return ConflictProblem("Route is closed",
+                $"Cannot add stops to route '{route.RouteCode}' because its status is {route.Status}.");
+        }
+
+        if (await SequenceExists(routeId, request.SequenceNumber, null))
+        {
+            return ConflictProblem("Duplicate stop sequence number",
+                $"Route '{route.RouteCode}' already has a stop with sequence number {request.SequenceNumber}.");
+        }
+
+        var stop = new RouteStop
+        {
+            Id = Guid.NewGuid(),
+            RouteId = routeId,
+            StopName = request.StopName.Trim(),
+            Destination = request.Destination.Trim(),
+            Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim(),
+            SequenceNumber = request.SequenceNumber,
+            Status = status,
+            EstimatedArrival = request.EstimatedArrival,
+            ActualArrival = request.ActualArrival
+        };
+
+        _db.RouteStops.Add(stop);
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            if (await SequenceExists(routeId, request.SequenceNumber, null))
+            {
+                return ConflictProblem("Duplicate stop sequence number",
+                    $"Route '{route.RouteCode}' already has a stop with sequence number {request.SequenceNumber}.");
+            }
+            throw;
+        }
+
+        var response = await GetStopResponse(stop.Id);
+        return Created($"/api/routes/{routeId}/stops/{stop.Id}", response);
+    }
+
+    // PUT /api/routes/{routeId}/stops/{stopId}
+    [HttpPut("{routeId:guid}/stops/{stopId:guid}")]
+    public async Task<ActionResult<RouteStopResponse>> UpdateStop(
+        Guid routeId, Guid stopId, UpdateRouteStopRequest request)
+    {
+        if (request.Status is null || !Enum.IsDefined(request.Status.Value))
+        {
+            ModelState.AddModelError(nameof(request.Status),
+                "Status must be one of: Pending, Arrived, Completed, Skipped.");
+            return ValidationProblem(ModelState);
+        }
+
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
+        if (route is null) return NotFound(RouteNotFoundProblem(routeId));
+
+        if (!IsActiveRouteStatus(route.Status))
+        {
+            return ConflictProblem("Route is closed",
+                $"Cannot update stops on route '{route.RouteCode}' because its status is {route.Status}.");
+        }
+
+        var stop = await _db.RouteStops.FirstOrDefaultAsync(s => s.Id == stopId && s.RouteId == routeId);
+        if (stop is null) return NotFound(StopNotFoundProblem(routeId, stopId));
+
+        if (stop.Status == RouteStopStatus.Completed || stop.Status == RouteStopStatus.Skipped)
+        {
+            return ConflictProblem("Stop is closed",
+                $"Stop '{stop.StopName}' is {stop.Status} and cannot be modified.");
+        }
+
+        var nextStatus = request.Status.Value;
+        var transitionError = ValidateStopStatusTransition(stop.Status, nextStatus);
+        if (transitionError is not null) return transitionError;
+
+        if (await SequenceExists(routeId, request.SequenceNumber, stopId))
+        {
+            return ConflictProblem("Duplicate stop sequence number",
+                $"Route '{route.RouteCode}' already has another stop with sequence number {request.SequenceNumber}.");
+        }
+
+        stop.StopName = request.StopName.Trim();
+        stop.Destination = request.Destination.Trim();
+        stop.Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim();
+        stop.SequenceNumber = request.SequenceNumber;
+        stop.Status = nextStatus;
+        stop.EstimatedArrival = request.EstimatedArrival;
+        stop.ActualArrival = request.ActualArrival;
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            if (await SequenceExists(routeId, request.SequenceNumber, stopId))
+            {
+                return ConflictProblem("Duplicate stop sequence number",
+                    $"Route '{route.RouteCode}' already has another stop with sequence number {request.SequenceNumber}.");
+            }
+            throw;
+        }
+
+        return (await GetStopResponse(stop.Id))!;
+    }
+
+    // DELETE /api/routes/{routeId}/stops/{stopId}
+    [HttpDelete("{routeId:guid}/stops/{stopId:guid}")]
+    public async Task<IActionResult> DeleteStop(Guid routeId, Guid stopId)
+    {
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
+        if (route is null) return NotFound(RouteNotFoundProblem(routeId));
+
+        if (route.Status != RouteStatus.Planned)
+        {
+            return ConflictProblem("Stop cannot be deleted",
+                $"Stops can only be deleted while route '{route.RouteCode}' is Planned (current status: {route.Status}).");
+        }
+
+        var stop = await _db.RouteStops.FirstOrDefaultAsync(s => s.Id == stopId && s.RouteId == routeId);
+        if (stop is null) return NotFound(StopNotFoundProblem(routeId, stopId));
+
+        if (stop.Status == RouteStopStatus.Arrived || stop.Status == RouteStopStatus.Completed)
+        {
+            return ConflictProblem("Stop cannot be deleted",
+                $"Stop '{stop.StopName}' has status {stop.Status} and cannot be deleted.");
+        }
+
+        var parcelCount = await _db.RouteStopParcels.CountAsync(sp => sp.RouteStopId == stopId);
+        if (parcelCount > 0)
+        {
+            return ConflictProblem("Stop has assigned parcels",
+                $"Stop '{stop.StopName}' still has {parcelCount} assigned parcel(s). " +
+                "Remove parcel assignments before deleting the stop.");
+        }
+
+        _db.RouteStops.Remove(stop);
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    // POST /api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}
+    [HttpPost("{routeId:guid}/stops/{stopId:guid}/parcels/{parcelId:guid}")]
+    public async Task<ActionResult<RouteStopParcelResponse>> AssignParcel(
+        Guid routeId, Guid stopId, Guid parcelId)
+    {
+        var route = await _db.Routes
+            .Include(r => r.Truck)
+            .FirstOrDefaultAsync(r => r.Id == routeId);
+        if (route is null) return NotFound(RouteNotFoundProblem(routeId));
+
+        if (!IsActiveRouteStatus(route.Status))
+        {
+            return ConflictProblem("Route is closed",
+                $"Cannot assign parcels on route '{route.RouteCode}' because its status is {route.Status}.");
+        }
+
+        var stop = await _db.RouteStops.FirstOrDefaultAsync(s => s.Id == stopId && s.RouteId == routeId);
+        if (stop is null) return NotFound(StopNotFoundProblem(routeId, stopId));
+
+        if (stop.Status == RouteStopStatus.Completed || stop.Status == RouteStopStatus.Skipped)
+        {
+            return ConflictProblem("Stop is closed",
+                $"Cannot assign parcels to stop '{stop.StopName}' because its status is {stop.Status}.");
+        }
+
+        var parcel = await _db.Parcels.AsNoTracking().FirstOrDefaultAsync(p => p.Id == parcelId);
+        if (parcel is null)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Status = StatusCodes.Status404NotFound,
+                Title = "Parcel not found",
+                Detail = $"No parcel exists with id '{parcelId}'."
+            });
+        }
+
+        var alreadyOnStop = await _db.RouteStopParcels
+            .AnyAsync(sp => sp.RouteStopId == stopId && sp.ParcelId == parcelId);
+        if (alreadyOnStop)
+        {
+            return ConflictProblem("Parcel already assigned",
+                $"Parcel '{parcel.TrackingNumber}' is already assigned to stop '{stop.StopName}'.");
+        }
+
+        var activeConflict = await _db.RouteStopParcels
+            .AsNoTracking()
+            .Where(sp => sp.ParcelId == parcelId &&
+                         (sp.RouteStop.RouteId == routeId ||
+                          ((sp.RouteStop.Route.Status == RouteStatus.Planned ||
+                            sp.RouteStop.Route.Status == RouteStatus.InProgress) &&
+                           (sp.RouteStop.Status == RouteStopStatus.Pending ||
+                            sp.RouteStop.Status == RouteStopStatus.Arrived))))
+            .Select(sp => new
+            {
+                RouteCode = sp.RouteStop.Route.RouteCode,
+                StopName = sp.RouteStop.StopName
+            })
+            .FirstOrDefaultAsync();
+
+        if (activeConflict is not null)
+        {
+            return ConflictProblem("Parcel already assigned to an active stop",
+                $"Parcel '{parcel.TrackingNumber}' is already assigned to stop '{activeConflict.StopName}' " +
+                $"on route '{activeConflict.RouteCode}'.");
+        }
+
+        var currentRouteWeight = await GetRouteAssignedWeight(routeId);
+        if (currentRouteWeight + parcel.Weight > route.Truck.MaxWeightCapacity)
+        {
+            var remaining = Math.Max(0, route.Truck.MaxWeightCapacity - currentRouteWeight);
+            return ConflictProblem("Truck capacity exceeded",
+                $"Route '{route.RouteCode}' (truck '{route.Truck.TruckCode}') has {remaining} kg of capacity left " +
+                $"(max {route.Truck.MaxWeightCapacity} kg), but parcel '{parcel.TrackingNumber}' weighs {parcel.Weight} kg.");
+        }
+
+        var assignment = new RouteStopParcel
+        {
+            Id = Guid.NewGuid(),
+            RouteStopId = stopId,
+            ParcelId = parcelId,
+            AssignedAt = DateTimeOffset.UtcNow
+        };
+
+        _db.RouteStopParcels.Add(assignment);
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            if (await _db.RouteStopParcels.AnyAsync(sp => sp.RouteStopId == stopId && sp.ParcelId == parcelId))
+            {
+                return ConflictProblem("Parcel already assigned",
+                    $"Parcel '{parcel.TrackingNumber}' is already assigned to stop '{stop.StopName}'.");
+            }
+            throw;
+        }
+
+        var response = new RouteStopParcelResponse
+        {
+            ParcelId = parcel.Id,
+            TrackingNumber = parcel.TrackingNumber,
+            Destination = parcel.Destination,
+            Weight = parcel.Weight,
+            DeliverySequence = parcel.DeliverySequence,
+            Fragile = parcel.Fragile,
+            Status = parcel.Status,
+            AssignedAt = assignment.AssignedAt
+        };
+
+        return Created($"/api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}", response);
+    }
+
+    // DELETE /api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}
+    [HttpDelete("{routeId:guid}/stops/{stopId:guid}/parcels/{parcelId:guid}")]
+    public async Task<IActionResult> UnassignParcel(Guid routeId, Guid stopId, Guid parcelId)
+    {
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
+        if (route is null) return NotFound(RouteNotFoundProblem(routeId));
+
+        if (!IsActiveRouteStatus(route.Status))
+        {
+            return ConflictProblem("Route is closed",
+                $"Cannot remove parcel assignments from route '{route.RouteCode}' because its status is {route.Status}.");
+        }
+
+        var stop = await _db.RouteStops.FirstOrDefaultAsync(s => s.Id == stopId && s.RouteId == routeId);
+        if (stop is null) return NotFound(StopNotFoundProblem(routeId, stopId));
+
+        if (stop.Status == RouteStopStatus.Completed)
+        {
+            return ConflictProblem("Stop is completed",
+                $"Cannot remove parcel assignments from completed stop '{stop.StopName}'.");
+        }
+
+        var assignment = await _db.RouteStopParcels
+            .FirstOrDefaultAsync(sp => sp.RouteStopId == stopId && sp.ParcelId == parcelId);
+        if (assignment is null)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Status = StatusCodes.Status404NotFound,
+                Title = "Parcel assignment not found",
+                Detail = $"Parcel '{parcelId}' is not assigned to stop '{stopId}' on route '{routeId}'."
+            });
+        }
+
+        _db.RouteStopParcels.Remove(assignment);
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    // ----- helpers -----
+
+    private static bool IsActiveRouteStatus(RouteStatus status) =>
+        status is RouteStatus.Planned or RouteStatus.InProgress;
+
+    private Task<bool> RouteCodeExists(string code, Guid? ignoreId) =>
+        _db.Routes.AnyAsync(r => r.RouteCode == code && r.Id != ignoreId);
+
+    private Task<bool> SequenceExists(Guid routeId, int sequenceNumber, Guid? ignoreStopId) =>
+        _db.RouteStops.AnyAsync(s => s.RouteId == routeId &&
+                                     s.SequenceNumber == sequenceNumber &&
+                                     s.Id != ignoreStopId);
+
+    private Task<decimal> GetRouteAssignedWeight(Guid routeId) =>
+        _db.RouteStopParcels
+            .Where(sp => sp.RouteStop.RouteId == routeId)
+            .SumAsync(sp => sp.Parcel.Weight);
+
+    private async Task<(ActionResult? Error, Truck? Truck)> ValidateTruckForRoute(
+        Guid truckId, RouteStatus targetStatus, Guid? ignoreRouteId, decimal currentRouteWeight)
+    {
+        var truck = await _db.Trucks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == truckId);
+        if (truck is null)
+        {
+            ModelState.AddModelError("TruckId",
+                $"Truck '{truckId}' does not exist. Create the truck first.");
+            return (ValidationProblem(ModelState), null);
+        }
+
+        if (IsActiveRouteStatus(targetStatus))
+        {
+            if (truck.Status == TruckStatus.Maintenance)
+            {
+                return (ConflictProblem("Truck in maintenance",
+                    $"Truck '{truck.TruckCode}' is currently in Maintenance and cannot be assigned to an active route."), null);
+            }
+
+            var conflictingRouteCode = await _db.Routes
+                .AsNoTracking()
+                .Where(r => r.TruckId == truckId &&
+                            r.Id != ignoreRouteId &&
+                            (r.Status == RouteStatus.Planned || r.Status == RouteStatus.InProgress))
+                .Select(r => r.RouteCode)
+                .FirstOrDefaultAsync();
+
+            if (conflictingRouteCode is not null)
+            {
+                return (ConflictProblem("Truck already assigned to an active route",
+                    $"Truck '{truck.TruckCode}' is already assigned to active route '{conflictingRouteCode}'."), null);
+            }
+        }
+
+        if (currentRouteWeight > truck.MaxWeightCapacity)
+        {
+            return (ConflictProblem("Truck capacity exceeded",
+                $"This route carries {currentRouteWeight} kg of assigned parcels, which exceeds truck " +
+                $"'{truck.TruckCode}' capacity ({truck.MaxWeightCapacity} kg)."), null);
+        }
+
+        return (null, truck);
+    }
+
+    private ActionResult? ValidateRouteStatusTransition(RouteStatus current, RouteStatus next)
+    {
+        if (current == next) return null;
+
+        var allowed = (current, next) switch
+        {
+            (RouteStatus.Planned, RouteStatus.InProgress) => true,
+            (RouteStatus.Planned, RouteStatus.Cancelled) => true,
+            (RouteStatus.InProgress, RouteStatus.Completed) => true,
+            (RouteStatus.InProgress, RouteStatus.Cancelled) => true,
+            _ => false
+        };
+
+        if (allowed) return null;
+
+        return ConflictProblem("Invalid route status transition",
+            $"Cannot change route status from {current} to {next}.");
+    }
+
+    private ActionResult? ValidateStopStatusTransition(RouteStopStatus current, RouteStopStatus next)
+    {
+        if (current == next) return null;
+
+        var allowed = (current, next) switch
+        {
+            (RouteStopStatus.Pending, RouteStopStatus.Arrived) => true,
+            (RouteStopStatus.Pending, RouteStopStatus.Completed) => true,
+            (RouteStopStatus.Pending, RouteStopStatus.Skipped) => true,
+            (RouteStopStatus.Arrived, RouteStopStatus.Completed) => true,
+            (RouteStopStatus.Arrived, RouteStopStatus.Skipped) => true,
+            _ => false
+        };
+
+        if (allowed) return null;
+
+        return ConflictProblem("Invalid stop status transition",
+            $"Cannot change stop status from {current} to {next}.");
+    }
+
+    private static IQueryable<RouteSummaryResponse> ToSummaryResponses(IQueryable<RouteEntity> routes)
+    {
+        return routes.Select(r => new RouteSummaryResponse
+        {
+            Id = r.Id,
+            RouteCode = r.RouteCode,
+            RouteName = r.RouteName,
+            TruckId = r.TruckId,
+            Truck = new RouteTruckResponse
+            {
+                Id = r.Truck.Id,
+                TruckCode = r.Truck.TruckCode,
+                RegistrationNumber = r.Truck.RegistrationNumber,
+                TruckType = r.Truck.TruckType,
+                MaxWeightCapacity = r.Truck.MaxWeightCapacity,
+                Status = r.Truck.Status
+            },
+            Status = r.Status,
+            CreatedAt = r.CreatedAt,
+            UpdatedAt = r.UpdatedAt,
+            StopCount = r.Stops.Count(),
+            ParcelCount = r.Stops.SelectMany(s => s.StopParcels).Count(),
+            AssignedWeight = r.Stops.SelectMany(s => s.StopParcels).Sum(sp => sp.Parcel.Weight)
+        });
+    }
+
+    private Task<RouteDetailResponse?> GetDetailResponse(Guid routeId)
+    {
+        return _db.Routes
+            .AsNoTracking()
+            .Where(r => r.Id == routeId)
+            .Select(r => new RouteDetailResponse
+            {
+                Id = r.Id,
+                RouteCode = r.RouteCode,
+                RouteName = r.RouteName,
+                TruckId = r.TruckId,
+                Truck = new RouteTruckResponse
+                {
+                    Id = r.Truck.Id,
+                    TruckCode = r.Truck.TruckCode,
+                    RegistrationNumber = r.Truck.RegistrationNumber,
+                    TruckType = r.Truck.TruckType,
+                    MaxWeightCapacity = r.Truck.MaxWeightCapacity,
+                    Status = r.Truck.Status
+                },
+                Status = r.Status,
+                CreatedAt = r.CreatedAt,
+                UpdatedAt = r.UpdatedAt,
+                StopCount = r.Stops.Count(),
+                ParcelCount = r.Stops.SelectMany(s => s.StopParcels).Count(),
+                AssignedWeight = r.Stops.SelectMany(s => s.StopParcels).Sum(sp => sp.Parcel.Weight),
+                Stops = r.Stops
+                    .OrderBy(s => s.SequenceNumber)
+                    .Select(s => new RouteStopResponse
+                    {
+                        Id = s.Id,
+                        RouteId = s.RouteId,
+                        StopName = s.StopName,
+                        Destination = s.Destination,
+                        Address = s.Address,
+                        SequenceNumber = s.SequenceNumber,
+                        Status = s.Status,
+                        EstimatedArrival = s.EstimatedArrival,
+                        ActualArrival = s.ActualArrival,
+                        ParcelCount = s.StopParcels.Count(),
+                        AssignedWeight = s.StopParcels.Sum(sp => sp.Parcel.Weight),
+                        Parcels = s.StopParcels
+                            .OrderBy(sp => sp.Parcel.DeliverySequence)
+                            .ThenBy(sp => sp.Parcel.TrackingNumber)
+                            .Select(sp => new RouteStopParcelResponse
+                            {
+                                ParcelId = sp.ParcelId,
+                                TrackingNumber = sp.Parcel.TrackingNumber,
+                                Destination = sp.Parcel.Destination,
+                                Weight = sp.Parcel.Weight,
+                                DeliverySequence = sp.Parcel.DeliverySequence,
+                                Fragile = sp.Parcel.Fragile,
+                                Status = sp.Parcel.Status,
+                                AssignedAt = sp.AssignedAt
+                            })
+                            .ToList()
+                    })
+                    .ToList()
+            })
+            .FirstOrDefaultAsync();
+    }
+
+    private Task<RouteStopResponse?> GetStopResponse(Guid stopId)
+    {
+        return _db.RouteStops
+            .AsNoTracking()
+            .Where(s => s.Id == stopId)
+            .Select(s => new RouteStopResponse
+            {
+                Id = s.Id,
+                RouteId = s.RouteId,
+                StopName = s.StopName,
+                Destination = s.Destination,
+                Address = s.Address,
+                SequenceNumber = s.SequenceNumber,
+                Status = s.Status,
+                EstimatedArrival = s.EstimatedArrival,
+                ActualArrival = s.ActualArrival,
+                ParcelCount = s.StopParcels.Count(),
+                AssignedWeight = s.StopParcels.Sum(sp => sp.Parcel.Weight),
+                Parcels = s.StopParcels
+                    .OrderBy(sp => sp.Parcel.DeliverySequence)
+                    .ThenBy(sp => sp.Parcel.TrackingNumber)
+                    .Select(sp => new RouteStopParcelResponse
+                    {
+                        ParcelId = sp.ParcelId,
+                        TrackingNumber = sp.Parcel.TrackingNumber,
+                        Destination = sp.Parcel.Destination,
+                        Weight = sp.Parcel.Weight,
+                        DeliverySequence = sp.Parcel.DeliverySequence,
+                        Fragile = sp.Parcel.Fragile,
+                        Status = sp.Parcel.Status,
+                        AssignedAt = sp.AssignedAt
+                    })
+                    .ToList()
+            })
+            .FirstOrDefaultAsync();
+    }
+
+    private ActionResult ConflictProblem(string title, string detail) =>
+        Conflict(new ProblemDetails
+        {
+            Status = StatusCodes.Status409Conflict,
+            Title = title,
+            Detail = detail
+        });
+
+    private static ProblemDetails RouteNotFoundProblem(Guid id) => new()
+    {
+        Status = StatusCodes.Status404NotFound,
+        Title = "Route not found",
+        Detail = $"No route exists with id '{id}'."
+    };
+
+    private static ProblemDetails StopNotFoundProblem(Guid routeId, Guid stopId) => new()
+    {
+        Status = StatusCodes.Status404NotFound,
+        Title = "Route stop not found",
+        Detail = $"No stop with id '{stopId}' exists on route '{routeId}'."
+    };
+}

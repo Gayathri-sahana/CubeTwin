@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using CubeTwin.Api.Data;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -42,6 +43,22 @@ app.UseExceptionHandler(errorApp =>
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
         var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
         logger.LogError(exception, "Unhandled error while processing {Path}", context.Request.Path);
+
+        var isForeignKeyViolation =
+            exception is DbUpdateException { InnerException: PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation } }
+            || exception is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation };
+
+        if (isForeignKeyViolation)
+        {
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await context.Response.WriteAsJsonAsync(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Record is in use",
+                Detail = "This record cannot be deleted because it is referenced by existing route or related records."
+            });
+            return;
+        }
 
         var isDatabaseError = string.IsNullOrWhiteSpace(connectionString)
             || exception is DbUpdateException or System.Data.Common.DbException

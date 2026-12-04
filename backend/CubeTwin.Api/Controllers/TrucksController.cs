@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
@@ -150,8 +151,31 @@ public class TrucksController : ControllerBase
             });
         }
 
+        var routeCount = await _db.Routes.CountAsync(r => r.TruckId == id);
+        if (routeCount > 0)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Truck is referenced by routes",
+                Detail = $"Truck '{truck.TruckCode}' is referenced by {routeCount} route(s) and cannot be deleted."
+            });
+        }
+
         _db.Trucks.Remove(truck);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Truck is in use",
+                Detail = $"Truck '{truck.TruckCode}' cannot be deleted because it is referenced by existing parcel or route records."
+            });
+        }
         return NoContent();
     }
 

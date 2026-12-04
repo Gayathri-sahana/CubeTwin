@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
@@ -113,8 +114,31 @@ public class ParcelsController : ControllerBase
         var parcel = await _db.Parcels.FirstOrDefaultAsync(p => p.Id == id);
         if (parcel is null) return NotFound(NotFoundProblem(id));
 
+        var routeStopCount = await _db.RouteStopParcels.CountAsync(sp => sp.ParcelId == id);
+        if (routeStopCount > 0)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Parcel is referenced by route stops",
+                Detail = $"Parcel '{parcel.TrackingNumber}' is referenced by {routeStopCount} route stop assignment(s) and cannot be deleted."
+            });
+        }
+
         _db.Parcels.Remove(parcel);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Parcel is in use",
+                Detail = $"Parcel '{parcel.TrackingNumber}' cannot be deleted because it is referenced by existing route records."
+            });
+        }
         return NoContent();
     }
 
