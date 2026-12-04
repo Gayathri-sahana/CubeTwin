@@ -3,6 +3,7 @@ export const parcelStatuses = [
   "Sorted",
   "Loading",
   "Loaded",
+  "Delivered",
   "Exception",
 ] as const;
 

@@ -117,14 +117,25 @@ public class RoutesController : ControllerBase
 
         if (nextStatus == RouteStatus.Completed)
         {
-            var incompleteStops = await _db.RouteStops
-                .CountAsync(s => s.RouteId == id &&
-                                 (s.Status == RouteStopStatus.Pending || s.Status == RouteStopStatus.Arrived));
+            var stopStatuses = await _db.RouteStops
+                .AsNoTracking()
+                .Where(s => s.RouteId == id)
+                .Select(s => s.Status)
+                .ToListAsync();
+
+            var incompleteStops = stopStatuses.Count(s => s is RouteStopStatus.Pending or RouteStopStatus.Arrived);
             if (incompleteStops > 0)
             {
                 return ConflictProblem("Route has incomplete stops",
                     $"Route '{route.RouteCode}' still has {incompleteStops} stop(s) in Pending or Arrived status. " +
                     "Mark all stops Completed or Skipped before completing the route.");
+            }
+
+            if (stopStatuses.Count > 0 && !stopStatuses.Any(s => s == RouteStopStatus.Completed))
+            {
+                return ConflictProblem("Route has no completed stops",
+                    $"Route '{route.RouteCode}' cannot be marked Completed because all stops are Skipped. " +
+                    "Cancel the route or add a delivery stop instead.");
             }
         }
 
@@ -132,8 +143,20 @@ public class RoutesController : ControllerBase
         if (await RouteCodeExists(code, id))
             return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
 
-        var currentRouteWeight = await GetRouteAssignedWeight(id);
         var truckId = request.TruckId!.Value;
+        if (truckId != route.TruckId)
+        {
+            var assignedParcelCount = await _db.RouteStopParcels
+                .CountAsync(sp => sp.RouteStop.RouteId == id);
+            if (assignedParcelCount > 0)
+            {
+                return ConflictProblem("Route has assigned parcels",
+                    $"Route '{route.RouteCode}' has {assignedParcelCount} assigned parcel(s). " +
+                    "Remove all parcel assignments before changing the route's truck.");
+            }
+        }
+
+        var currentRouteWeight = await GetRouteAssignedWeight(id);
         var (truckError, _) = await ValidateTruckForRoute(truckId, nextStatus, id, currentRouteWeight);
         if (truckError is not null) return truckError;
 
@@ -229,6 +252,10 @@ public class RoutesController : ControllerBase
         };
 
         _db.RouteStops.Add(stop);
+        if (route.Status == RouteStatus.Planned && status == RouteStopStatus.Arrived)
+        {
+            route.Status = RouteStatus.InProgress;
+        }
         route.UpdatedAt = DateTimeOffset.UtcNow;
 
         try
@@ -289,6 +316,19 @@ public class RoutesController : ControllerBase
                 $"Route '{route.RouteCode}' already has another stop with sequence number {request.SequenceNumber}.");
         }
 
+        if (nextStatus == RouteStopStatus.Skipped)
+        {
+            var stopParcelCount = await _db.RouteStopParcels.CountAsync(sp => sp.RouteStopId == stopId);
+            if (stopParcelCount > 0)
+            {
+                return ConflictProblem("Stop has assigned parcels",
+                    $"Stop '{stop.StopName}' still has {stopParcelCount} assigned parcel(s). " +
+                    "Remove or reassign them before skipping the stop.");
+            }
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
         stop.StopName = request.StopName.Trim();
         stop.Destination = request.Destination.Trim();
         stop.Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim();
@@ -296,14 +336,52 @@ public class RoutesController : ControllerBase
         stop.Status = nextStatus;
         stop.EstimatedArrival = request.EstimatedArrival;
         stop.ActualArrival = request.ActualArrival;
+
+        // Synchronize assigned parcels to Delivered when a stop transitions to Completed.
+        if (nextStatus == RouteStopStatus.Completed)
+        {
+            var assignedParcels = await _db.RouteStopParcels
+                .Where(sp => sp.RouteStopId == stopId)
+                .Select(sp => sp.Parcel)
+                .ToListAsync();
+
+            foreach (var assignedParcel in assignedParcels)
+            {
+                assignedParcel.Status = ParcelStatus.Delivered;
+            }
+        }
+
+        // Automatically synchronize parent route status based on all stop statuses.
+        var otherStopStatuses = await _db.RouteStops
+            .AsNoTracking()
+            .Where(s => s.RouteId == routeId && s.Id != stopId)
+            .Select(s => s.Status)
+            .ToListAsync();
+        var allStatuses = otherStopStatuses.Append(nextStatus).ToList();
+        var allStopsFinished = allStatuses.Count > 0 &&
+                               allStatuses.All(s => s is RouteStopStatus.Completed or RouteStopStatus.Skipped);
+        var anyStopCompleted = allStatuses.Any(s => s == RouteStopStatus.Completed);
+        var anyStopStarted = allStatuses.Any(s => s is RouteStopStatus.Arrived or RouteStopStatus.Completed);
+
+        if (allStopsFinished && anyStopCompleted)
+        {
+            route.Status = RouteStatus.Completed;
+        }
+        else if (route.Status == RouteStatus.Planned && anyStopStarted)
+        {
+            route.Status = RouteStatus.InProgress;
+        }
+
         route.UpdatedAt = DateTimeOffset.UtcNow;
 
         try
         {
             await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
+            await transaction.RollbackAsync();
             if (await SequenceExists(routeId, request.SequenceNumber, stopId))
             {
                 return ConflictProblem("Duplicate stop sequence number",
@@ -385,6 +463,26 @@ public class RoutesController : ControllerBase
                 Title = "Parcel not found",
                 Detail = $"No parcel exists with id '{parcelId}'."
             });
+        }
+
+        if (parcel.Status == ParcelStatus.Delivered)
+        {
+            return ConflictProblem("Parcel already delivered",
+                $"Parcel '{parcel.TrackingNumber}' is already Delivered and cannot be assigned to a route stop.");
+        }
+
+        if (string.IsNullOrWhiteSpace(parcel.TruckId))
+        {
+            return ConflictProblem("Parcel truck mismatch",
+                $"Parcel '{parcel.TrackingNumber}' is not assigned to any truck. " +
+                $"Assign it to truck '{route.Truck.TruckCode}' in Parcel Management first.");
+        }
+
+        if (!string.Equals(parcel.TruckId, route.Truck.TruckCode, StringComparison.OrdinalIgnoreCase))
+        {
+            return ConflictProblem("Parcel truck mismatch",
+                $"Parcel '{parcel.TrackingNumber}' is assigned to truck '{parcel.TruckId}', " +
+                $"which does not match route '{route.RouteCode}' truck '{route.Truck.TruckCode}'.");
         }
 
         var alreadyOnStop = await _db.RouteStopParcels
@@ -504,6 +602,81 @@ public class RoutesController : ControllerBase
         route.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync();
         return NoContent();
+    }
+
+    // POST /api/routes/reconcile
+    // Safely and idempotently reconciles existing routes whose stops are already Completed/Arrived
+    // so that completed-stop parcels are Delivered and parent route status matches its stops.
+    [HttpPost("reconcile")]
+    public async Task<ActionResult<object>> Reconcile()
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var routesToCheck = await _db.Routes
+            .Include(r => r.Stops)
+                .ThenInclude(s => s.StopParcels)
+                    .ThenInclude(sp => sp.Parcel)
+            .Where(r => r.Stops.Any(s => s.Status == RouteStopStatus.Completed || s.Status == RouteStopStatus.Arrived))
+            .ToListAsync();
+
+        var updatedRouteCodes = new List<string>();
+        var parcelsUpdated = 0;
+
+        foreach (var route in routesToCheck)
+        {
+            var routeChanged = false;
+
+            foreach (var stop in route.Stops.Where(s => s.Status == RouteStopStatus.Completed))
+            {
+                foreach (var sp in stop.StopParcels)
+                {
+                    if (sp.Parcel.Status != ParcelStatus.Delivered)
+                    {
+                        sp.Parcel.Status = ParcelStatus.Delivered;
+                        parcelsUpdated++;
+                        routeChanged = true;
+                    }
+                }
+            }
+
+            if (IsActiveRouteStatus(route.Status) && route.Stops.Count > 0)
+            {
+                var allFinished = route.Stops.All(s => s.Status is RouteStopStatus.Completed or RouteStopStatus.Skipped);
+                var anyCompleted = route.Stops.Any(s => s.Status == RouteStopStatus.Completed);
+                var anyStarted = route.Stops.Any(s => s.Status is RouteStopStatus.Arrived or RouteStopStatus.Completed);
+
+                if (allFinished && anyCompleted && route.Status != RouteStatus.Completed)
+                {
+                    route.Status = RouteStatus.Completed;
+                    route.UpdatedAt = DateTimeOffset.UtcNow;
+                    routeChanged = true;
+                }
+                else if (route.Status == RouteStatus.Planned && anyStarted)
+                {
+                    route.Status = RouteStatus.InProgress;
+                    route.UpdatedAt = DateTimeOffset.UtcNow;
+                    routeChanged = true;
+                }
+            }
+
+            if (routeChanged)
+            {
+                updatedRouteCodes.Add(route.RouteCode);
+            }
+        }
+
+        if (updatedRouteCodes.Count > 0 || parcelsUpdated > 0)
+        {
+            await _db.SaveChangesAsync();
+        }
+        await transaction.CommitAsync();
+
+        return Ok(new
+        {
+            routesUpdated = updatedRouteCodes.Count,
+            parcelsUpdated,
+            updatedRouteCodes
+        });
     }
 
     // ----- helpers -----

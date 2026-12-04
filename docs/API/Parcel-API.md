@@ -23,7 +23,7 @@ Field names are camelCase and match the frontend `Parcel` type. `id` is a GUID s
 | `weight` | number (kg) | yes | Greater than 0 |
 | `deliverySequence` | integer | yes | 1 or more |
 | `fragile` | boolean | no | Defaults to `false` |
-| `status` | string | yes | `Received`, `Sorted`, `Loading`, `Loaded`, `Exception` |
+| `status` | string | yes | `Received`, `Sorted`, `Loading`, `Loaded`, `Delivered`, `Exception` |
 | `truckId` | string or null | no | Max 20 chars. `null` or empty = unassigned |
 
 ## Endpoints
@@ -175,3 +175,10 @@ Allowed origins are read from `Cors:AllowedOrigins` in `appsettings.json` (curre
 - `null` or an empty value means the parcel is unassigned.
 - Unknown truck code → **400** (`errors.TruckId`).
 - Assigning a parcel (or changing its weight) so that the truck's total parcel weight would exceed its `maxWeightCapacity` → **409** "Truck capacity exceeded".
+
+## Fleet & Routes synchronization rules
+
+- When a route stop transitions to `Completed`, all parcels assigned to that stop are automatically updated to `Delivered` inside the same database transaction.
+- A parcel currently assigned to an active route stop (`Pending` or `Arrived` on a `Planned` or `InProgress` route) cannot be manually marked `Delivered` or have its `truckId` changed → **409** "Parcel is on an active route stop".
+- A `Delivered` parcel associated with a `Completed` route stop cannot have its status reverted or its `truckId` changed → **409** "Delivered parcel cannot be reverted" / "Delivered parcel truck cannot be changed".
+- Deleting a parcel referenced by route stop assignments is blocked → **409** "Parcel is referenced by route stops".

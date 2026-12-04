@@ -38,6 +38,13 @@ Allowed transitions on `PUT /api/routes/{id}`:
 - `InProgress` → `Completed`, `Cancelled`
 - `Completed` and `Cancelled` routes are closed and cannot be modified.
 
+Automatic backend-driven route transitions:
+- Adding a stop with status `Arrived` or updating a stop to `Arrived` / `Completed` on a `Planned` route automatically transitions the route to `InProgress`.
+- When all stops on a route are `Completed` or `Skipped` **and at least one stop is `Completed`**, the route automatically transitions to `Completed`.
+- If all stops are `Skipped` (with zero `Completed` stops), the route is **not** automatically completed.
+- When a stop transitions to `Completed`, all parcels assigned to that stop are automatically updated to `Delivered` in the same database transaction.
+- A stop containing assigned parcels cannot be marked `Skipped` until its parcels are removed.
+
 ### Route Stop Status (`RouteStopStatus`)
 - `Pending` — Initial state (default when omitted on creation).
 - `Arrived` — Truck has arrived at the stop.
@@ -77,6 +84,7 @@ Allowed transitions on `PUT /api/routes/{routeId}/stops/{stopId}`:
 |---|---|---|---|
 | POST | `/api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}` | `201 Created` parcel assignment response | 404, 409, 503 |
 | DELETE | `/api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}` | `204 No Content` | 404, 409, 503 |
+| POST | `/api/routes/reconcile` | `200 OK` idempotent sync summary (`routesUpdated`, `parcelsUpdated`, `updatedRouteCodes`) | 503 |
 
 ---
 
@@ -183,6 +191,11 @@ All errors use standard `ProblemDetails` JSON (`400`, `404`, `409`, `503`).
 | Truck already assigned to another active (`Planned` or `InProgress`) route | `409 Conflict` | `Truck already assigned to an active route` |
 | Route assigned parcel weight exceeds truck `MaxWeightCapacity` | `409 Conflict` | `Truck capacity exceeded` |
 | Parcel already assigned to this stop, another stop on this route, or another active route stop | `409 Conflict` | `Parcel already assigned` / `Parcel already assigned to an active stop` |
+| Parcel has no truck assignment, belongs to a different truck, or is already `Delivered` | `409 Conflict` | `Parcel truck mismatch` / `Parcel already delivered` |
+| Changing a route's truck while stops have assigned parcels | `409 Conflict` | `Route has assigned parcels` |
+| Skipping a stop that still has assigned parcels | `409 Conflict` | `Stop has assigned parcels` |
+| Completing a route where all stops are `Skipped` (none `Completed`) | `409 Conflict` | `Route has no completed stops` |
+| Moving a truck to `Maintenance` while assigned to a `Planned` or `InProgress` route (`PUT /api/trucks/{id}`) | `409 Conflict` | `Truck has active route` |
 | Duplicate `SequenceNumber` within the same route | `409 Conflict` | `Duplicate stop sequence number` |
 | Invalid route or stop status transition, or modifying a closed route/stop | `409 Conflict` | `Invalid route status transition`, `Invalid stop status transition`, `Route is closed`, `Stop is closed` |
 | Completing a route that still has `Pending` or `Arrived` stops | `409 Conflict` | `Route has incomplete stops` |

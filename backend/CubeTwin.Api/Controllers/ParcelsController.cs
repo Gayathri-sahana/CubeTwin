@@ -91,6 +91,85 @@ public class ParcelsController : ControllerBase
         var (truckError, truckCode) = await CheckTruck(request, id);
         if (truckError is not null) return truckError;
 
+        var truckChanged = !string.Equals(truckCode, parcel.TruckId, StringComparison.OrdinalIgnoreCase);
+
+        var activeStop = await _db.RouteStopParcels
+            .AsNoTracking()
+            .Where(sp => sp.ParcelId == id &&
+                         (sp.RouteStop.Route.Status == RouteStatus.Planned ||
+                          sp.RouteStop.Route.Status == RouteStatus.InProgress) &&
+                         (sp.RouteStop.Status == RouteStopStatus.Pending ||
+                          sp.RouteStop.Status == RouteStopStatus.Arrived))
+            .Select(sp => new
+            {
+                RouteCode = sp.RouteStop.Route.RouteCode,
+                StopName = sp.RouteStop.StopName
+            })
+            .FirstOrDefaultAsync();
+
+        if (activeStop is not null)
+        {
+            if (request.Status == ParcelStatus.Delivered)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Parcel is on an active route stop",
+                    Detail = $"Parcel '{parcel.TrackingNumber}' is assigned to active stop '{activeStop.StopName}' " +
+                             $"on route '{activeStop.RouteCode}'. Complete the route stop instead of marking it Delivered manually."
+                });
+            }
+
+            if (truckChanged)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Parcel is on an active route stop",
+                    Detail = $"Parcel '{parcel.TrackingNumber}' is assigned to active stop '{activeStop.StopName}' " +
+                             $"on route '{activeStop.RouteCode}'. Remove it from the route stop before changing its truck assignment."
+                });
+            }
+        }
+
+        if (parcel.Status == ParcelStatus.Delivered)
+        {
+            var completedStop = await _db.RouteStopParcels
+                .AsNoTracking()
+                .Where(sp => sp.ParcelId == id && sp.RouteStop.Status == RouteStopStatus.Completed)
+                .Select(sp => new
+                {
+                    RouteCode = sp.RouteStop.Route.RouteCode,
+                    StopName = sp.RouteStop.StopName
+                })
+                .FirstOrDefaultAsync();
+
+            if (completedStop is not null)
+            {
+                if (request.Status != ParcelStatus.Delivered)
+                {
+                    return Conflict(new ProblemDetails
+                    {
+                        Status = StatusCodes.Status409Conflict,
+                        Title = "Delivered parcel cannot be reverted",
+                        Detail = $"Parcel '{parcel.TrackingNumber}' was delivered on completed stop '{completedStop.StopName}' " +
+                                 $"(route '{completedStop.RouteCode}') and its status cannot be reverted."
+                    });
+                }
+
+                if (truckChanged)
+                {
+                    return Conflict(new ProblemDetails
+                    {
+                        Status = StatusCodes.Status409Conflict,
+                        Title = "Delivered parcel truck cannot be changed",
+                        Detail = $"Parcel '{parcel.TrackingNumber}' was delivered on completed stop '{completedStop.StopName}' " +
+                                 $"(route '{completedStop.RouteCode}') and its truck assignment cannot be changed."
+                    });
+                }
+            }
+        }
+
         CopyValues(request, parcel);
         parcel.TruckId = truckCode;
         try
@@ -207,7 +286,7 @@ public class ParcelsController : ControllerBase
             return null;
 
         ModelState.AddModelError(nameof(request.Status),
-            "Status must be one of: Received, Sorted, Loading, Loaded, Exception.");
+            "Status must be one of: Received, Sorted, Loading, Loaded, Delivered, Exception.");
         return ValidationProblem(ModelState);
     }
 

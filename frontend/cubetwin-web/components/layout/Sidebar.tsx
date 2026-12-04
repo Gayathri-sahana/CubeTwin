@@ -30,7 +30,7 @@ const navItems: NavItem[] = [
   { label: "Conveyor Vision", icon: Camera },
   { label: "3D Load Planner", icon: Boxes },
   { label: "3D Digital Twin", icon: Box },
-  { label: "Fleet & Routes", icon: Route },
+  { label: "Fleet & Routes", icon: Route, href: "/routes" },
   { label: "Alerts & Operations", icon: AlertTriangle },
   { label: "AI Control Tower", icon: Bot },
   { label: "Reports & Analytics", icon: BarChart3 },

@@ -117,6 +117,28 @@ public class TrucksController : ControllerBase
             });
         }
 
+        // A truck cannot be moved to Maintenance while assigned to an active route.
+        if (request.Status == TruckStatus.Maintenance)
+        {
+            var activeRouteCode = await _db.Routes
+                .AsNoTracking()
+                .Where(r => r.TruckId == id &&
+                            (r.Status == RouteStatus.Planned || r.Status == RouteStatus.InProgress))
+                .Select(r => r.RouteCode)
+                .FirstOrDefaultAsync();
+
+            if (activeRouteCode is not null)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Truck has active route",
+                    Detail = $"Truck '{truck.TruckCode}' is assigned to active route '{activeRouteCode}' " +
+                             "and cannot be moved to Maintenance."
+                });
+            }
+        }
+
         CopyValues(request, truck);
         try
         {
