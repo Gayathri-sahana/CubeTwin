@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Services;
 
 namespace CubeTwin.Api.Controllers;
 
@@ -21,17 +22,15 @@ public class TrucksController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<List<TruckResponse>>> GetAll()
     {
-        return await ToResponses(_db.Trucks.AsNoTracking())
-            .OrderBy(t => t.TruckCode)
-            .ToListAsync();
+        return await ToResponsesAsync(_db.Trucks.AsNoTracking().OrderBy(t => t.TruckCode));
     }
 
     // GET /api/trucks/{id}
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<TruckResponse>> GetById(Guid id)
     {
-        var truck = await ToResponses(_db.Trucks.AsNoTracking().Where(t => t.Id == id))
-            .FirstOrDefaultAsync();
+        var trucks = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == id));
+        var truck = trucks.FirstOrDefault();
         if (truck is null) return NotFound(NotFoundProblem(id));
 
         return truck;
@@ -66,8 +65,8 @@ public class TrucksController : ControllerBase
             throw;
         }
 
-        var response = await ToResponses(_db.Trucks.AsNoTracking().Where(t => t.Id == truck.Id)).FirstAsync();
-        return CreatedAtAction(nameof(GetById), new { id = truck.Id }, response);
+        var responses = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == truck.Id));
+        return CreatedAtAction(nameof(GetById), new { id = truck.Id }, responses[0]);
     }
 
     // PUT /api/trucks/{id}
@@ -105,14 +104,14 @@ public class TrucksController : ControllerBase
 
         // The new capacity must still hold the parcels already assigned.
         var assignedWeight = parcels.Sum();
-        if (request.MaxWeightCapacity < assignedWeight)
+        if (request.MaxWeightCapacityKg < assignedWeight)
         {
             return Conflict(new ProblemDetails
             {
                 Status = StatusCodes.Status409Conflict,
                 Title = "Capacity too low",
                 Detail = $"Truck '{truck.TruckCode}' already carries {assignedWeight} kg. " +
-                         $"Max weight capacity cannot be set below that ({request.MaxWeightCapacity} kg requested)."
+                         $"Max weight capacity cannot be set below that ({request.MaxWeightCapacityKg} kg requested)."
             });
         }
 
@@ -128,7 +127,8 @@ public class TrucksController : ControllerBase
             throw;
         }
 
-        return await ToResponses(_db.Trucks.AsNoTracking().Where(t => t.Id == id)).FirstAsync();
+        var responses = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == id));
+        return responses[0];
     }
 
     // DELETE /api/trucks/{id}
@@ -157,23 +157,22 @@ public class TrucksController : ControllerBase
 
     // ----- helpers -----
 
-    // Adds the calculated fields (parcel count and weight) from the parcels table.
-    private static IQueryable<TruckResponse> ToResponses(IQueryable<Truck> trucks)
+    // Adds the calculated fields (parcel count and weight) from the parcels table
+    // and maps stored dimensions (m) to the API standard (mm).
+    private static async Task<List<TruckResponse>> ToResponsesAsync(IQueryable<Truck> trucks)
     {
-        return trucks.Select(t => new TruckResponse
-        {
-            Id = t.Id,
-            TruckCode = t.TruckCode,
-            RegistrationNumber = t.RegistrationNumber,
-            TruckType = t.TruckType,
-            Length = t.Length,
-            Width = t.Width,
-            Height = t.Height,
-            MaxWeightCapacity = t.MaxWeightCapacity,
-            Status = t.Status,
-            ParcelCount = t.Parcels.Count(),
-            AssignedWeight = t.Parcels.Sum(p => p.Weight)
-        });
+        var rows = await trucks
+            .Select(t => new
+            {
+                Truck = t,
+                ParcelCount = t.Parcels.Count(),
+                AssignedWeight = t.Parcels.Sum(p => p.Weight)
+            })
+            .ToListAsync();
+
+        return rows
+            .Select(r => EntityMapper.ToResponse(r.Truck, r.ParcelCount, r.AssignedWeight))
+            .ToList();
     }
 
     private async Task<ActionResult?> FindDuplicate(string code, string registration, Guid? ignoreId)
@@ -202,14 +201,7 @@ public class TrucksController : ControllerBase
 
     private static void CopyValues(CreateTruckRequest request, Truck truck)
     {
-        truck.TruckCode = request.TruckCode.Trim().ToUpperInvariant();
-        truck.RegistrationNumber = request.RegistrationNumber.Trim();
-        truck.TruckType = request.TruckType.Trim();
-        truck.Length = request.Length;
-        truck.Width = request.Width;
-        truck.Height = request.Height;
-        truck.MaxWeightCapacity = request.MaxWeightCapacity;
-        truck.Status = request.Status!.Value;
+        EntityMapper.ApplyToEntity(request, truck);
     }
 
     // Rejects values that are not a real status (for example a number like 99).

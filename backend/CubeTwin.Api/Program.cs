@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using CubeTwin.Api.Data;
+using CubeTwin.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,6 +23,20 @@ builder.Services.AddOpenApi();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "";
 builder.Services.AddDbContext<CubeTwinDbContext>(options =>
     options.UseNpgsql(connectionString));
+
+// Conveyor Vision services (image storage, OpenCV processing, ONNX inference, calibration, registration).
+builder.Services.Configure<ConveyorVisionOptions>(
+    builder.Configuration.GetSection(ConveyorVisionOptions.SectionName));
+builder.Services.AddSingleton<IImageStorageService, LocalImageStorageService>();
+builder.Services.AddSingleton<IImageProcessingService, ImageProcessingService>();
+builder.Services.AddSingleton<IOnnxInferenceService, OnnxInferenceService>();
+builder.Services.AddSingleton<IScaleCalibrationService, ScaleCalibrationService>();
+builder.Services.AddHttpClient<IPythonVisionClient, PythonVisionClient>();
+builder.Services.AddSingleton<ILoadPackingService, ExtremePointPackingService>();
+builder.Services.AddScoped<ILoadPlanService, LoadPlanService>();
+builder.Services.AddScoped<IParcelDimensionService, ParcelDimensionService>();
+builder.Services.AddScoped<IParcelDetectionService, ParcelDetectionService>();
+builder.Services.AddScoped<IParcelRegistrationService, ParcelRegistrationService>();
 
 // CORS. Add the production frontend URL to Cors:AllowedOrigins in configuration later.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()

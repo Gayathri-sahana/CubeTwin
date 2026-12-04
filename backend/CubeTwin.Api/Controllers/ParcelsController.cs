@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Services;
 
 namespace CubeTwin.Api.Controllers;
 
@@ -141,7 +142,7 @@ public class ParcelsController : ControllerBase
             .Where(p => p.TruckId == truck.TruckCode && p.Id != ignoreParcelId)
             .SumAsync(p => p.Weight);
 
-        if (assignedWeight + request.Weight > truck.MaxWeightCapacity)
+        if (assignedWeight + request.WeightKg > truck.MaxWeightCapacity)
         {
             var remaining = Math.Max(0, truck.MaxWeightCapacity - assignedWeight);
             return (Conflict(new ProblemDetails
@@ -149,7 +150,7 @@ public class ParcelsController : ControllerBase
                 Status = StatusCodes.Status409Conflict,
                 Title = "Truck capacity exceeded",
                 Detail = $"Truck '{truck.TruckCode}' has {remaining} kg of capacity left " +
-                         $"(max {truck.MaxWeightCapacity} kg), but this parcel weighs {request.Weight} kg."
+                         $"(max {truck.MaxWeightCapacity} kg), but this parcel weighs {request.WeightKg} kg."
             }), null);
         }
 
@@ -164,16 +165,7 @@ public class ParcelsController : ControllerBase
 
     private static void CopyValues(CreateParcelRequest request, Parcel parcel)
     {
-        parcel.TrackingNumber = request.TrackingNumber.Trim();
-        parcel.Destination = request.Destination.Trim();
-        parcel.Length = request.Length;
-        parcel.Width = request.Width;
-        parcel.Height = request.Height;
-        parcel.Weight = request.Weight;
-        parcel.DeliverySequence = request.DeliverySequence;
-        parcel.Fragile = request.Fragile;
-        parcel.Status = request.Status!.Value;
-        parcel.TruckId = string.IsNullOrWhiteSpace(request.TruckId) ? null : request.TruckId.Trim();
+        EntityMapper.ApplyToEntity(request, parcel);
     }
 
     // Rejects values that are not a real status (for example a number like 99).

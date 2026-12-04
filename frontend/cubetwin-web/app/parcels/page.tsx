@@ -17,6 +17,7 @@ import {
   updateParcel,
 } from "@/lib/api/parcels";
 import { parcelStatuses, type Parcel, type ParcelInput, type ParcelStatus } from "@/lib/types/parcel";
+import { formatDimensionsM } from "@/lib/utils/units";
 import StatusBadge from "@/components/parcels/StatusBadge";
 import ParcelForm from "@/components/parcels/ParcelForm";
 import ParcelDetails from "@/components/parcels/ParcelDetails";
@@ -286,9 +287,9 @@ export default function ParcelsPage() {
                     </td>
                     <td className="py-3 pr-4 text-slate-700">{p.destination}</td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
-                      {p.length} × {p.width} × {p.height} cm
+                      {formatDimensionsM(p.lengthM, p.widthM, p.heightM)}
                     </td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{p.weight} kg</td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{p.weightKg} kg</td>
                     <td className="py-3 pr-4 text-slate-700">{p.deliverySequence}</td>
                     <td className="py-3 pr-4"><StatusBadge status={p.status} /></td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">

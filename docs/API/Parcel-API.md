@@ -174,4 +174,4 @@ Allowed origins are read from `Cors:AllowedOrigins` in `appsettings.json` (curre
 - `truckId` is matched case-insensitively and stored using the truck's exact code (for example `trk-104` is stored as `TRK-104`).
 - `null` or an empty value means the parcel is unassigned.
 - Unknown truck code → **400** (`errors.TruckId`).
-- Assigning a parcel (or changing its weight) so that the truck's total parcel weight would exceed its `maxWeightCapacity` → **409** "Truck capacity exceeded".
+- Assigning a parcel (or changing its weight) so that the truck's total parcel weight would exceed its `maxWeightCapacityKg` → **409** "Truck capacity exceeded".

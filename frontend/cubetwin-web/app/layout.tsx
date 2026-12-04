@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CubeTwin — Smart Hub Digital Twin & 3D Load Planner",
+  title: "CubeTwin — Smart Hub Operations & 3D Load Planner",
   description:
-    "AI-driven 3D volumetric load planner, conveyor vision simulation, and smart hub digital twin platform.",
+    "AI-driven 3D volumetric load planner, conveyor vision measurement, and smart hub logistics platform.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

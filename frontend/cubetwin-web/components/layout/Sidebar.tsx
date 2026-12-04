@@ -27,9 +27,8 @@ const navItems: NavItem[] = [
   { label: "Overview Dashboard", icon: LayoutDashboard, href: "/" },
   { label: "Parcel Management", icon: Package, href: "/parcels" },
   { label: "Truck Management", icon: Truck, href: "/trucks" },
-  { label: "Conveyor Vision", icon: Camera },
-  { label: "3D Load Planner", icon: Boxes },
-  { label: "3D Digital Twin", icon: Box },
+  { label: "Conveyor Vision", icon: Camera, href: "/conveyor-vision" },
+  { label: "3D Load Planner", icon: Boxes, href: "/load-planner" },
   { label: "Fleet & Routes", icon: Route },
   { label: "Alerts & Operations", icon: AlertTriangle },
   { label: "AI Control Tower", icon: Bot },
@@ -70,7 +69,7 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
               <p className="text-base font-semibold leading-tight text-white">
                 CubeTwin
               </p>
-              <p className="text-xs text-slate-400">Smart Hub Digital Twin</p>
+              <p className="text-xs text-slate-400">Smart Hub Operations</p>
             </div>
           </div>
           <button
@@ -85,21 +84,27 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="space-y-1">
-            {navItems.map(({ label, icon: Icon, href }) => (
+            {navItems.map(({ label, icon: Icon, href }) => {
+              const isActive = href
+                ? href === "/"
+                  ? pathname === "/"
+                  : pathname.startsWith(href)
+                : false;
+              return (
               <li key={label}>
                 {href ? (
                   <Link
                     href={href}
                     onClick={onClose}
-                    aria-current={pathname === href ? "page" : undefined}
+                    aria-current={isActive ? "page" : undefined}
                     className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
-                      pathname === href
+                      isActive
                         ? "bg-slate-800 text-white"
                         : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
                     }`}
                   >
                     <Icon
-                      className={`h-5 w-5 ${pathname === href ? "text-blue-400" : ""}`}
+                      className={`h-5 w-5 ${isActive ? "text-blue-400" : ""}`}
                     />
                     {label}
                   </Link>
@@ -118,7 +123,8 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
                   </button>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         </nav>
       </aside>

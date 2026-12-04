@@ -9,10 +9,34 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
   const page = pathname.startsWith("/parcels")
-    ? { title: "Parcel Management", subtitle: "Simulated Parcel Records" }
+    ? {
+        title: "Parcel Management",
+        subtitle: "Supabase Parcel Records",
+        mode: "live-db" as const,
+      }
     : pathname.startsWith("/trucks")
-      ? { title: "Truck Management", subtitle: "Simulated Fleet Records" }
-      : { title: "Overview Dashboard", subtitle: "Smart Hub Logistics Operations" };
+      ? {
+          title: "Truck Management",
+          subtitle: "Supabase Fleet Records",
+          mode: "live-db" as const,
+        }
+      : pathname.startsWith("/conveyor-vision")
+        ? {
+            title: "Conveyor Vision",
+            subtitle: "Parcel Registration & AI Dimensioning",
+            mode: "live-ai" as const,
+          }
+        : pathname.startsWith("/load-planner")
+          ? {
+              title: "3D Load Planner",
+              subtitle: "Volumetric Cargo Optimization",
+              mode: "live-db" as const,
+            }
+          : {
+            title: "Overview Dashboard",
+            subtitle: "Smart Hub Logistics Operations",
+            mode: "sample-overview" as const,
+          };
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -21,6 +45,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <Header
           title={page.title}
           subtitle={page.subtitle}
+          mode={page.mode}
           onMenuClick={() => setSidebarOpen(true)}
         />
         <main className="flex-1 px-4 py-6 sm:px-6">{children}</main>

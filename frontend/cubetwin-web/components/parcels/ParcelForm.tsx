@@ -48,10 +48,10 @@ export default function ParcelForm({
   // Numbers are kept as strings while typing, then validated on save.
   const [trackingNumber, setTrackingNumber] = useState(parcel?.trackingNumber ?? "");
   const [destination, setDestination] = useState(parcel?.destination ?? "");
-  const [length, setLength] = useState(parcel ? String(parcel.length) : "");
-  const [width, setWidth] = useState(parcel ? String(parcel.width) : "");
-  const [height, setHeight] = useState(parcel ? String(parcel.height) : "");
-  const [weight, setWeight] = useState(parcel ? String(parcel.weight) : "");
+  const [length, setLength] = useState(parcel ? String(parcel.lengthM) : "");
+  const [width, setWidth] = useState(parcel ? String(parcel.widthM) : "");
+  const [height, setHeight] = useState(parcel ? String(parcel.heightM) : "");
+  const [weight, setWeight] = useState(parcel ? String(parcel.weightKg) : "");
   const [sequence, setSequence] = useState(parcel ? String(parcel.deliverySequence) : "");
   const [fragile, setFragile] = useState(parcel?.fragile ?? false);
   const [status, setStatus] = useState<ParcelStatus>(parcel?.status ?? "Received");
@@ -158,10 +158,10 @@ export default function ParcelForm({
       await onSave({
         trackingNumber: trackingNumber.trim(),
         destination: destination.trim(),
-        length: Number(length),
-        width: Number(width),
-        height: Number(height),
-        weight: Number(weight),
+        lengthM: Number(length),
+        widthM: Number(width),
+        heightM: Number(height),
+        weightKg: Number(weight),
         deliverySequence: Number(sequence),
         fragile,
         status,
@@ -207,13 +207,13 @@ export default function ParcelForm({
             <input className={inputClass} value={destination} onChange={(e) => setDestination(e.target.value)} />
           </Field>
           <div className="grid grid-cols-3 gap-2 sm:col-span-2">
-            <Field label="Length (cm)" error={errors.length}>
+            <Field label="Length (m)" error={errors.length}>
               <input className={inputClass} type="number" min="0" step="any" value={length} onChange={(e) => setLength(e.target.value)} />
             </Field>
-            <Field label="Width (cm)" error={errors.width}>
+            <Field label="Width (m)" error={errors.width}>
               <input className={inputClass} type="number" min="0" step="any" value={width} onChange={(e) => setWidth(e.target.value)} />
             </Field>
-            <Field label="Height (cm)" error={errors.height}>
+            <Field label="Height (m)" error={errors.height}>
               <input className={inputClass} type="number" min="0" step="any" value={height} onChange={(e) => setHeight(e.target.value)} />
             </Field>
           </div>
@@ -279,7 +279,7 @@ export default function ParcelForm({
               </p>
             ) : selectedTruck ? (
               <p className="mt-1.5 text-xs text-slate-500">
-                {selectedTruck.truckType} · Status: {truckStatusLabels[selectedTruck.status]} · Remaining capacity: {selectedTruck.remainingWeight.toLocaleString()} kg (of {selectedTruck.maxWeightCapacity.toLocaleString()} kg max)
+                {selectedTruck.truckType} · Status: {truckStatusLabels[selectedTruck.status]} · Remaining capacity: {selectedTruck.remainingWeight.toLocaleString()} kg (of {selectedTruck.maxWeightCapacityKg.toLocaleString()} kg max)
               </p>
             ) : null}
           </div>
