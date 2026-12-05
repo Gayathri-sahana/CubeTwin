@@ -36,6 +36,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
     private readonly IParcelDetectionService _detection;
     private readonly IPythonVisionClient? _pythonVision;
     private readonly IControlTowerNotificationService? _notifications;
+    private readonly IAlertService? _alerts;
 
     public ParcelRegistrationService(
         CubeTwinDbContext db,
@@ -43,7 +44,8 @@ public class ParcelRegistrationService : IParcelRegistrationService
         IParcelDimensionService dimensions,
         IParcelDetectionService detection,
         IPythonVisionClient? pythonVision = null,
-        IControlTowerNotificationService? notifications = null)
+        IControlTowerNotificationService? notifications = null,
+        IAlertService? alerts = null)
     {
         _db = db;
         _storage = storage;
@@ -51,6 +53,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
         _detection = detection;
         _pythonVision = pythonVision;
         _notifications = notifications;
+        _alerts = alerts;
     }
 
     public async Task<ConveyorVisionDashboardDto> GetDashboardAsync(CancellationToken ct = default)
@@ -278,13 +281,61 @@ public class ParcelRegistrationService : IParcelRegistrationService
         parcel.ConfidenceScore = result.ConfidenceScore;
         parcel.DetectionMetadataJson = JsonSerializer.Serialize(result);
 
-        if (result.ModelAvailable && (result.EstimatedLengthM is > 0 || result.EstimatedWidthM is > 0))
+        var wasAlreadyVerified = parcel.MeasurementStatus == MeasurementStatus.VERIFIED;
+        var hasEstimatedDimensions = result.ModelAvailable
+            && (result.EstimatedLengthM is > 0 || result.EstimatedWidthM is > 0);
+
+        if (hasEstimatedDimensions && !wasAlreadyVerified)
             parcel.MeasurementStatus = MeasurementStatus.ESTIMATED;
 
         _dimensions.UpdateCalculatedVolume(parcel);
         parcel.UpdatedAtUtc = DateTime.UtcNow;
 
-        await _db.SaveChangesAsync(ct);
+        await using var tx = _alerts is not null && _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+
+            if (_alerts is not null && !wasAlreadyVerified)
+            {
+                if (!hasEstimatedDimensions)
+                {
+                    var reason = string.IsNullOrWhiteSpace(result.StatusMessage)
+                        ? $"Automatic dimension detection failed for parcel '{parcel.TrackingNumber}'."
+                        : result.StatusMessage;
+                    await _alerts.RaiseParcelDimensionDetectionFailedAsync(
+                        parcel.Id,
+                        parcel.TrackingNumber,
+                        reason,
+                        ct);
+                }
+                else if (result.RequiresManualHeight
+                         || result.EstimatedHeightM is not > 0
+                         || parcel.MeasurementStatus == MeasurementStatus.ESTIMATED)
+                {
+                    var reason = result.RequiresManualHeight || result.EstimatedHeightM is not > 0
+                        ? $"Estimated dimensions for parcel '{parcel.TrackingNumber}' require manual height entry and verification."
+                        : $"Estimated dimensions for parcel '{parcel.TrackingNumber}' require manual verification before load planning.";
+                    await _alerts.RaiseParcelDimensionVerificationRequiredAsync(
+                        parcel.Id,
+                        parcel.TrackingNumber,
+                        reason,
+                        ct);
+                }
+            }
+
+            if (tx is not null)
+                await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
+            throw;
+        }
 
         if (_notifications is not null)
         {
@@ -345,7 +396,36 @@ public class ParcelRegistrationService : IParcelRegistrationService
         _dimensions.UpdateCalculatedVolume(parcel);
         parcel.UpdatedAtUtc = DateTime.UtcNow;
 
-        await _db.SaveChangesAsync(ct);
+        await using var tx = _alerts is not null && _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+
+            if (_alerts is not null)
+            {
+                var resolutionNotes = $"Measurements verified for parcel '{parcel.TrackingNumber}' ({parcel.Length:0.####} x {parcel.Width:0.####} x {parcel.Height:0.####} m, {parcel.Weight:0.##} kg).";
+                await _alerts.ResolveActiveAlertByDedupeKeyAsync(
+                    $"ParcelDimensionVerificationRequired:{parcel.Id:D}",
+                    resolutionNotes,
+                    ct);
+                await _alerts.ResolveActiveAlertByDedupeKeyAsync(
+                    $"ParcelDimensionDetectionFailed:{parcel.Id:D}",
+                    resolutionNotes,
+                    ct);
+            }
+
+            if (tx is not null)
+                await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
+            throw;
+        }
 
         if (_notifications is not null)
         {

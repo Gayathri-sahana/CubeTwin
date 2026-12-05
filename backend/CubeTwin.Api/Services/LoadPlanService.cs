@@ -23,15 +23,18 @@ public class LoadPlanService : ILoadPlanService
     private readonly CubeTwinDbContext _db;
     private readonly ILoadPackingService _packing;
     private readonly IControlTowerNotificationService? _notifications;
+    private readonly IAlertService? _alerts;
 
     public LoadPlanService(
         CubeTwinDbContext db,
         ILoadPackingService packing,
-        IControlTowerNotificationService? notifications = null)
+        IControlTowerNotificationService? notifications = null,
+        IAlertService? alerts = null)
     {
         _db = db;
         _packing = packing;
         _notifications = notifications;
+        _alerts = alerts;
     }
 
     public async Task<LoadPlanResponse> GenerateAsync(GenerateLoadPlanRequest request, CancellationToken ct = default)
@@ -276,6 +279,10 @@ public class LoadPlanService : ILoadPlanService
             }
 
             await _db.SaveChangesAsync(ct);
+            if (_alerts is not null)
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(truck.TruckCode, ct);
+            }
             if (tx is not null)
                 await tx.CommitAsync(ct);
 

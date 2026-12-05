@@ -390,6 +390,46 @@ public class AlertService : IAlertService
         }, ct);
     }
 
+    public async Task ResolveActiveAlertByDedupeKeyAsync(
+        string dedupeKey, string resolutionNotes, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(dedupeKey)) return;
+
+        var normalizedKey = dedupeKey.Trim();
+        var existing = await _db.Alerts
+            .FirstOrDefaultAsync(a => a.DedupeKey == normalizedKey &&
+                                      (a.Status == AlertStatus.New ||
+                                       a.Status == AlertStatus.Acknowledged ||
+                                       a.Status == AlertStatus.Assigned ||
+                                       a.Status == AlertStatus.InProgress), ct);
+
+        if (existing is null) return;
+
+        var now = DateTimeOffset.UtcNow;
+        var fromStatus = existing.Status;
+        var notes = string.IsNullOrWhiteSpace(resolutionNotes)
+            ? "Automatically resolved after operational verification."
+            : resolutionNotes.Trim();
+
+        existing.Status = AlertStatus.Resolved;
+        existing.ResolvedAt = now;
+        existing.ResolutionNotes = notes;
+        existing.UpdatedAt = now;
+
+        _db.AlertActivityHistory.Add(new AlertActivityHistory
+        {
+            Id = Guid.NewGuid(),
+            AlertId = existing.Id,
+            Action = AlertAction.Resolved,
+            FromStatus = fromStatus,
+            ToStatus = AlertStatus.Resolved,
+            Notes = notes,
+            CreatedAt = now
+        });
+
+        await _db.SaveChangesAsync(ct);
+    }
+
     public async Task SyncTruckCapacityAlertAsync(string truckCode, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(truckCode)) return;

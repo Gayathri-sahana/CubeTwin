@@ -67,6 +67,7 @@ public interface IAlertService
         Guid? parcelId, string? trackingNumber, string reason, CancellationToken ct = default);
     Task<AlertServiceResult<AlertDetailResponse>> RaiseParcelDimensionVerificationRequiredAsync(
         Guid parcelId, string trackingNumber, string reason, CancellationToken ct = default);
+    Task ResolveActiveAlertByDedupeKeyAsync(string dedupeKey, string resolutionNotes, CancellationToken ct = default);
     Task SyncTruckCapacityAlertAsync(string truckCode, CancellationToken ct = default);
     Task<AlertServiceResult<AlertDetailResponse>> AcknowledgeAsync(Guid id, AlertActionRequest request, CancellationToken ct = default);
     Task<AlertServiceResult<AlertDetailResponse>> AssignAsync(Guid id, AssignAlertRequest request, CancellationToken ct = default);
