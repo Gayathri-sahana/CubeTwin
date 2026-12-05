@@ -16,6 +16,10 @@ import {
 } from "lucide-react";
 import { getParcels } from "@/lib/api/parcels";
 import {
+  getActiveTruckParcels,
+  getAssignableParcelsForRoute,
+} from "@/lib/utils/route-parcels";
+import {
   addRouteStop,
   assignParcelToStop,
   deleteRouteStop,
@@ -195,19 +199,15 @@ export default function RouteDetails({
   // Parcel.truckId is a foreign key to Truck.truckCode (e.g. "TRK-104"),
   // while Route.truckId is the truck's GUID (Route.truck.id).
   const routeTruckCode = route?.truck.truckCode.toUpperCase() ?? null;
-  const truckParcels = routeTruckCode
-    ? parcels.filter(
-        (p) =>
-          p.truckId !== null &&
-          p.truckId.toUpperCase() === routeTruckCode,
-      )
-    : [];
+  const truckParcels = getActiveTruckParcels(parcels, routeTruckCode);
   // Collect all parcel IDs already assigned to any stop in the currently opened route.
   const assignedParcelIdsInRoute = new Set(
     orderedStops.flatMap((s) => s.parcels.map((p) => p.parcelId)),
   );
-  const assignableParcels = truckParcels.filter(
-    (p) => !assignedParcelIdsInRoute.has(p.id),
+  const assignableParcels = getAssignableParcelsForRoute(
+    parcels,
+    routeTruckCode,
+    assignedParcelIdsInRoute,
   );
   const nextSequenceNumber =
     orderedStops.length > 0
@@ -435,13 +435,13 @@ export default function RouteDetails({
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                <p className="text-xs text-slate-500">Assigned Weight</p>
+                <p className="text-xs text-slate-500">Route Assigned Weight</p>
                 <p className="mt-1 text-lg font-semibold text-slate-900">
                   {kg(route.assignedWeight)}
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                <p className="text-xs text-slate-500">Remaining Weight</p>
+                <p className="text-xs text-slate-500">Route Remaining Weight</p>
                 <p className="mt-1 text-lg font-semibold text-slate-900">
                   {kg(route.remainingWeight)}
                 </p>
@@ -468,11 +468,16 @@ export default function RouteDetails({
                 <TruckStatusBadge status={route.truck.status} />
               </div>
 
-              <TruckCapacityBar
-                assignedWeight={route.assignedWeight}
-                maxWeightCapacity={route.truck.maxWeightCapacity}
-                remainingWeight={route.remainingWeight}
-              />
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-slate-500">
+                  Route Assigned Weight vs. Truck Capacity
+                </p>
+                <TruckCapacityBar
+                  assignedWeight={route.assignedWeight}
+                  maxWeightCapacity={route.truck.maxWeightCapacity}
+                  remainingWeight={route.remainingWeight}
+                />
+              </div>
             </section>
 
             {/* Stops & Parcel Assignments */}
@@ -719,9 +724,10 @@ export default function RouteDetails({
                               ) : truckParcels.length === 0 ? (
                                 <p className="flex items-center gap-1.5 text-xs text-slate-500">
                                   <Package className="h-3.5 w-3.5" />
-                                  No parcels are assigned to truck{" "}
-                                  {route.truck.truckCode}. Assign parcels to
-                                  this truck in Parcel Management first.
+                                  No eligible active (non-Delivered) parcels are
+                                  assigned to truck {route.truck.truckCode}.
+                                  Assign active parcels to this truck in Parcel
+                                  Management first.
                                 </p>
                               ) : (
                                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -745,8 +751,8 @@ export default function RouteDetails({
                                   >
                                     <option value="">
                                       {assignableParcels.length === 0
-                                        ? `All parcels on ${route.truck.truckCode} are already assigned on this route`
-                                        : `Select a parcel on ${route.truck.truckCode} to assign...`}
+                                        ? `All eligible active parcels on ${route.truck.truckCode} are already assigned on this route`
+                                        : `Select an active parcel on ${route.truck.truckCode} to assign...`}
                                     </option>
                                     {assignableParcels.map((p) => (
                                       <option key={p.id} value={p.id}>
