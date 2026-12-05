@@ -158,6 +158,14 @@ public class ParcelRegistrationService : IParcelRegistrationService
             ? await GenerateTrackingNumberAsync(ct)
             : request.TrackingNumber.Trim();
 
+        var lowerTrackingNumber = trackingNumber.ToLower();
+        if (await _db.Parcels.AnyAsync(p => p.TrackingNumber.ToLower() == lowerTrackingNumber, ct))
+        {
+            throw new ParcelRegistrationConflictException(
+                "Duplicate tracking number",
+                $"A parcel with tracking number '{trackingNumber}' already exists.");
+        }
+
         var nextSequence = await GetNextDeliverySequenceAsync(ct);
         var now = DateTime.UtcNow;
 
@@ -184,7 +192,20 @@ public class ParcelRegistrationService : IParcelRegistrationService
 
         _dimensions.UpdateCalculatedVolume(parcel);
         _db.Parcels.Add(parcel);
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            if (await _db.Parcels.AnyAsync(p => p.TrackingNumber.ToLower() == lowerTrackingNumber, ct))
+            {
+                throw new ParcelRegistrationConflictException(
+                    "Duplicate tracking number",
+                    $"A parcel with tracking number '{trackingNumber}' already exists.");
+            }
+            throw;
+        }
 
         if (_notifications is not null)
         {
@@ -358,6 +379,9 @@ public class ParcelRegistrationService : IParcelRegistrationService
         var parcel = await _db.Parcels.FirstOrDefaultAsync(p => p.Id == id, ct);
         if (parcel is null) return null;
 
+        await ValidateTruckWeightCapacityAsync(parcel, request.WeightKg, ct);
+
+        var weightChanged = parcel.Weight != request.WeightKg;
         ApplyEditableFields(parcel, request);
         if (parcel.MeasurementStatus == MeasurementStatus.PENDING)
             parcel.MeasurementStatus = MeasurementStatus.ESTIMATED;
@@ -365,7 +389,33 @@ public class ParcelRegistrationService : IParcelRegistrationService
         _dimensions.UpdateCalculatedVolume(parcel);
         parcel.UpdatedAtUtc = DateTime.UtcNow;
 
-        await _db.SaveChangesAsync(ct);
+        var needsCapacitySync = _alerts is not null &&
+                                weightChanged &&
+                                !string.IsNullOrWhiteSpace(parcel.TruckId) &&
+                                parcel.Status != ParcelStatus.Delivered;
+
+        await using var tx = needsCapacitySync && _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+
+            if (needsCapacitySync)
+            {
+                await _alerts!.SyncTruckCapacityAlertAsync(parcel.TruckId!, ct);
+            }
+
+            if (tx is not null)
+                await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
+            throw;
+        }
 
         if (_notifications is not null)
         {
@@ -391,6 +441,8 @@ public class ParcelRegistrationService : IParcelRegistrationService
         var parcel = await _db.Parcels.FirstOrDefaultAsync(p => p.Id == id, ct);
         if (parcel is null) return null;
 
+        await ValidateTruckWeightCapacityAsync(parcel, request.WeightKg, ct);
+
         ApplyEditableFields(parcel, request);
         parcel.MeasurementStatus = MeasurementStatus.VERIFIED;
         _dimensions.UpdateCalculatedVolume(parcel);
@@ -415,6 +467,11 @@ public class ParcelRegistrationService : IParcelRegistrationService
                     $"ParcelDimensionDetectionFailed:{parcel.Id:D}",
                     resolutionNotes,
                     ct);
+
+                if (!string.IsNullOrWhiteSpace(parcel.TruckId) && parcel.Status != ParcelStatus.Delivered)
+                {
+                    await _alerts.SyncTruckCapacityAlertAsync(parcel.TruckId, ct);
+                }
             }
 
             if (tx is not null)
@@ -525,6 +582,32 @@ public class ParcelRegistrationService : IParcelRegistrationService
         };
     }
 
+    private async Task ValidateTruckWeightCapacityAsync(Parcel parcel, decimal newWeightKg, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(parcel.TruckId) || parcel.Status == ParcelStatus.Delivered)
+            return;
+
+        var normalizedCode = parcel.TruckId.Trim().ToUpperInvariant();
+        var truck = await _db.Trucks.AsNoTracking()
+            .FirstOrDefaultAsync(t => t.TruckCode == normalizedCode, ct);
+        if (truck is null)
+            return;
+
+        var otherActiveWeight = await _db.Parcels
+            .AsNoTracking()
+            .Where(p => p.TruckId == truck.TruckCode && p.Id != parcel.Id && p.Status != ParcelStatus.Delivered)
+            .SumAsync(p => p.Weight, ct);
+
+        if (otherActiveWeight + newWeightKg > truck.MaxWeightCapacity)
+        {
+            var remaining = Math.Max(0m, truck.MaxWeightCapacity - otherActiveWeight);
+            throw new ParcelRegistrationConflictException(
+                "Truck capacity exceeded",
+                $"Truck '{truck.TruckCode}' has {remaining} kg of capacity left " +
+                $"(max {truck.MaxWeightCapacity} kg), but this parcel weighs {newWeightKg} kg.");
+        }
+    }
+
     private static DetectionResultDto? DeserializeDetection(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -538,5 +621,15 @@ public class ParcelRegistrationService : IParcelRegistrationService
         {
             return null;
         }
+    }
+}
+
+public sealed class ParcelRegistrationConflictException : Exception
+{
+    public string Title { get; }
+
+    public ParcelRegistrationConflictException(string title, string message) : base(message)
+    {
+        Title = title;
     }
 }

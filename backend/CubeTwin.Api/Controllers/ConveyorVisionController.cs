@@ -61,8 +61,20 @@ public class ConveyorVisionController : ControllerBase
         ManualParcelRegistrationRequest request,
         CancellationToken ct)
     {
-        var created = await _registration.RegisterManualAsync(request, ct);
-        return CreatedAtAction(nameof(GetParcel), new { id = created.Id }, created);
+        try
+        {
+            var created = await _registration.RegisterManualAsync(request, ct);
+            return CreatedAtAction(nameof(GetParcel), new { id = created.Id }, created);
+        }
+        catch (ParcelRegistrationConflictException ex)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = ex.Title,
+                Detail = ex.Message
+            });
+        }
     }
 
     // POST /api/conveyor-vision/parcels/upload
@@ -150,9 +162,21 @@ public class ConveyorVisionController : ControllerBase
         UpdateEstimatedDimensionsRequest request,
         CancellationToken ct)
     {
-        var updated = await _registration.UpdateMeasurementsAsync(id, request, ct);
-        if (updated is null) return NotFound(NotFoundProblem(id));
-        return updated;
+        try
+        {
+            var updated = await _registration.UpdateMeasurementsAsync(id, request, ct);
+            if (updated is null) return NotFound(NotFoundProblem(id));
+            return updated;
+        }
+        catch (ParcelRegistrationConflictException ex)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = ex.Title,
+                Detail = ex.Message
+            });
+        }
     }
 
     // POST /api/conveyor-vision/parcels/{id}/verify
@@ -167,6 +191,15 @@ public class ConveyorVisionController : ControllerBase
             var verified = await _registration.VerifyMeasurementsAsync(id, request, ct);
             if (verified is null) return NotFound(NotFoundProblem(id));
             return verified;
+        }
+        catch (ParcelRegistrationConflictException ex)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = ex.Title,
+                Detail = ex.Message
+            });
         }
         catch (InvalidOperationException ex)
         {

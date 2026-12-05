@@ -159,7 +159,8 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
                 }
             }
 
-            if (parcel.MeasurementStatus is MeasurementStatus.VERIFIED or MeasurementStatus.MANUAL
+            if (parcel.Status != ParcelStatus.Delivered
+                && parcel.MeasurementStatus is MeasurementStatus.VERIFIED or MeasurementStatus.MANUAL
                 && string.IsNullOrWhiteSpace(parcel.TruckId))
             {
                 var createdUtc = EnsureUtc(parcel.CreatedAtUtc);
@@ -194,7 +195,7 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
         Action<ControlTowerExceptionDto> emit)
     {
         var parcelsByTruckCode = parcels
-            .Where(p => !string.IsNullOrWhiteSpace(p.TruckId))
+            .Where(p => !string.IsNullOrWhiteSpace(p.TruckId) && p.Status != ParcelStatus.Delivered)
             .GroupBy(p => p.TruckId!.Trim(), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
@@ -220,9 +221,7 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
                 .Where(lp => lp.Status is LoadingPlanStatus.Draft or LoadingPlanStatus.Confirmed)
                 .ToList();
 
-            var assignedWeightKg = assignedParcels
-                .Where(p => p.Status != ParcelStatus.Delivered)
-                .Sum(p => p.Weight);
+            var assignedWeightKg = assignedParcels.Sum(p => p.Weight);
             var weightPct = truck.MaxWeightCapacity > 0m
                 ? (assignedWeightKg / truck.MaxWeightCapacity) * 100m
                 : 0m;

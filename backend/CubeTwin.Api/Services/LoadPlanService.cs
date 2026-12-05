@@ -45,6 +45,9 @@ public class LoadPlanService : ILoadPlanService
         var truck = await _db.Trucks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == request.TruckId, ct)
             ?? throw new LoadPlanNotFoundException($"No truck exists with id '{request.TruckId}'.");
 
+        if (truck.Status == TruckStatus.Maintenance)
+            throw new LoadPlanConflictException($"Truck '{truck.TruckCode}' is currently in Maintenance and cannot be used for load planning.");
+
         if (truck.Length <= 0 || truck.Width <= 0 || truck.Height <= 0 || truck.MaxWeightCapacity <= 0)
             throw new LoadPlanValidationException($"Truck '{truck.TruckCode}' has invalid dimensions or capacity.");
 
@@ -248,6 +251,9 @@ public class LoadPlanService : ILoadPlanService
                 var parcel = item.Parcel
                     ?? throw new LoadPlanConflictException($"Parcel '{item.ParcelId}' no longer exists.");
 
+                if (parcel.Status == ParcelStatus.Delivered)
+                    throw new LoadPlanConflictException($"Parcel '{parcel.TrackingNumber}' is already Delivered and cannot be loaded by plan '{plan.PlanCode}'.");
+
                 if (parcel.MeasurementStatus is not (MeasurementStatus.MANUAL or MeasurementStatus.VERIFIED))
                     throw new LoadPlanConflictException($"Parcel '{parcel.TrackingNumber}' is no longer verified.");
 
@@ -281,6 +287,15 @@ public class LoadPlanService : ILoadPlanService
             await _db.SaveChangesAsync(ct);
             if (_alerts is not null)
             {
+                foreach (var item in placedItems)
+                {
+                    var parcel = item.Parcel!;
+                    await _alerts.ResolveActiveAlertByDedupeKeyAsync(
+                        $"IncompleteParcelInformation:{parcel.Id:D}",
+                        $"Parcel '{parcel.TrackingNumber}' was assigned to truck '{truck.TruckCode}' via loading plan '{plan.PlanCode}'.",
+                        ct);
+                }
+
                 await _alerts.SyncTruckCapacityAlertAsync(truck.TruckCode, ct);
             }
             if (tx is not null)

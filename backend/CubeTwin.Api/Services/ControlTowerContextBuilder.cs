@@ -186,7 +186,8 @@ public class ControlTowerContextBuilder
             var t = snapshot.Trucks.FirstOrDefault(x => x.Id == exception.EntityId);
             if (t is null) return null;
             var assigned = snapshot.Parcels
-                .Where(p => string.Equals(p.TruckId, t.TruckCode, StringComparison.OrdinalIgnoreCase))
+                .Where(p => string.Equals(p.TruckId, t.TruckCode, StringComparison.OrdinalIgnoreCase)
+                    && p.Status != ParcelStatus.Delivered)
                 .ToList();
             return new
             {

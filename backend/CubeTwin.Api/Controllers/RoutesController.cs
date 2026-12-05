@@ -386,7 +386,9 @@ public class RoutesController : ControllerBase
 
             foreach (var assignedParcel in assignedParcels)
             {
-                if (assignedParcel.Status != ParcelStatus.Delivered)
+                // Preserve driver-reported Exception status and keep its ParcelDeliveryException alert active.
+                if (assignedParcel.Status != ParcelStatus.Delivered &&
+                    assignedParcel.Status != ParcelStatus.Exception)
                 {
                     assignedParcel.Status = ParcelStatus.Delivered;
                     deliveredCount++;
@@ -792,7 +794,8 @@ public class RoutesController : ControllerBase
             {
                 foreach (var sp in stop.StopParcels)
                 {
-                    if (sp.Parcel.Status != ParcelStatus.Delivered)
+                    if (sp.Parcel.Status != ParcelStatus.Delivered &&
+                        sp.Parcel.Status != ParcelStatus.Exception)
                     {
                         sp.Parcel.Status = ParcelStatus.Delivered;
                         parcelsUpdated++;
@@ -856,7 +859,7 @@ public class RoutesController : ControllerBase
 
     private Task<decimal> GetRouteAssignedWeight(Guid routeId) =>
         _db.RouteStopParcels
-            .Where(sp => sp.RouteStop.RouteId == routeId)
+            .Where(sp => sp.RouteStop.RouteId == routeId && sp.Parcel.Status != ParcelStatus.Delivered)
             .SumAsync(sp => sp.Parcel.Weight);
 
     private async Task<(ActionResult? Error, Truck? Truck)> ValidateTruckForRoute(

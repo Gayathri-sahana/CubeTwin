@@ -15,15 +15,18 @@ public class ParcelsController : ControllerBase
     private readonly CubeTwinDbContext _db;
     private readonly IAlertService? _alerts;
     private readonly IControlTowerNotificationService? _notifications;
+    private readonly ILogger<ParcelsController>? _logger;
 
     public ParcelsController(
         CubeTwinDbContext db,
         IControlTowerNotificationService? notifications = null,
-        IAlertService? alerts = null)
+        IAlertService? alerts = null,
+        ILogger<ParcelsController>? logger = null)
     {
         _db = db;
         _notifications = notifications;
         _alerts = alerts;
+        _logger = logger;
     }
 
     // GET /api/parcels
@@ -68,30 +71,37 @@ public class ParcelsController : ControllerBase
 
         var needsIncompleteAlert = _alerts is not null && IsMissingOperationalTruckAssignment(parcel);
         var needsCapacitySync = _alerts is not null && !string.IsNullOrWhiteSpace(truckCode);
-        await using var transaction = (needsIncompleteAlert || needsCapacitySync) && _db.Database.IsRelational()
-            ? await _db.Database.BeginTransactionAsync()
-            : null;
 
-        _db.Parcels.Add(parcel);
         try
         {
-            await _db.SaveChangesAsync();
-            if (needsIncompleteAlert)
+            await using var transaction = (needsIncompleteAlert || needsCapacitySync) && _db.Database.IsRelational()
+                ? await _db.Database.BeginTransactionAsync()
+                : null;
+
+            _db.Parcels.Add(parcel);
+            try
             {
-                await RaiseIncompleteParcelAlertAsync(parcel);
+                await _db.SaveChangesAsync();
+                if (needsIncompleteAlert)
+                {
+                    await RaiseIncompleteParcelAlertAsync(parcel);
+                }
+                if (needsCapacitySync)
+                {
+                    await _alerts!.SyncTruckCapacityAlertAsync(truckCode!);
+                }
+                if (transaction is not null)
+                    await transaction.CommitAsync();
             }
-            if (needsCapacitySync)
+            catch
             {
-                await _alerts!.SyncTruckCapacityAlertAsync(truckCode!);
+                if (transaction is not null)
+                    await transaction.RollbackAsync();
+                throw;
             }
-            if (transaction is not null)
-                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
-            if (transaction is not null)
-                await transaction.RollbackAsync();
-
             // Another request may have saved the same tracking number at the same time.
             if (await TrackingNumberExists(trackingNumber, null))
                 return DuplicateTrackingNumber(trackingNumber);
@@ -216,35 +226,52 @@ public class ParcelsController : ControllerBase
         parcel.TruckId = truckCode;
 
         var needsIncompleteAlert = _alerts is not null && IsMissingOperationalTruckAssignment(parcel);
+        var needsIncompleteResolve = _alerts is not null && !needsIncompleteAlert;
         var needsCapacitySync = _alerts is not null && (!string.IsNullOrWhiteSpace(truckCode) || !string.IsNullOrWhiteSpace(previousTruckCode));
-        await using var transaction = (needsIncompleteAlert || needsCapacitySync) && _db.Database.IsRelational()
-            ? await _db.Database.BeginTransactionAsync()
-            : null;
 
         try
         {
-            await _db.SaveChangesAsync();
-            if (needsIncompleteAlert)
+            await using var transaction = (needsIncompleteAlert || needsIncompleteResolve || needsCapacitySync) && _db.Database.IsRelational()
+                ? await _db.Database.BeginTransactionAsync()
+                : null;
+
+            try
             {
-                await RaiseIncompleteParcelAlertAsync(parcel);
+                await _db.SaveChangesAsync();
+                if (needsIncompleteAlert)
+                {
+                    await RaiseIncompleteParcelAlertAsync(parcel);
+                }
+                else if (needsIncompleteResolve)
+                {
+                    var resolutionNote = !string.IsNullOrWhiteSpace(parcel.TruckId)
+                        ? $"Parcel '{parcel.TrackingNumber}' was assigned to truck '{parcel.TruckId}'."
+                        : $"Parcel '{parcel.TrackingNumber}' status changed to {parcel.Status}.";
+                    await _alerts!.ResolveActiveAlertByDedupeKeyAsync(
+                        $"IncompleteParcelInformation:{parcel.Id:D}",
+                        resolutionNote);
+                }
+                if (_alerts is not null && !string.IsNullOrWhiteSpace(truckCode))
+                {
+                    await _alerts.SyncTruckCapacityAlertAsync(truckCode);
+                }
+                if (_alerts is not null && !string.IsNullOrWhiteSpace(previousTruckCode) &&
+                    !string.Equals(previousTruckCode, truckCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode);
+                }
+                if (transaction is not null)
+                    await transaction.CommitAsync();
             }
-            if (_alerts is not null && !string.IsNullOrWhiteSpace(truckCode))
+            catch
             {
-                await _alerts.SyncTruckCapacityAlertAsync(truckCode);
+                if (transaction is not null)
+                    await transaction.RollbackAsync();
+                throw;
             }
-            if (_alerts is not null && !string.IsNullOrWhiteSpace(previousTruckCode) &&
-                !string.Equals(previousTruckCode, truckCode, StringComparison.OrdinalIgnoreCase))
-            {
-                await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode);
-            }
-            if (transaction is not null)
-                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
-            if (transaction is not null)
-                await transaction.RollbackAsync();
-
             if (await TrackingNumberExists(trackingNumber, id))
                 return DuplicateTrackingNumber(trackingNumber);
 
@@ -349,6 +376,16 @@ public class ParcelsController : ControllerBase
         if (request.Status == ParcelStatus.Delivered)
             return (null, truck.TruckCode);
 
+        if (truck.Status == TruckStatus.Maintenance)
+        {
+            return (Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Truck in maintenance",
+                Detail = $"Truck '{truck.TruckCode}' is currently in Maintenance and cannot be assigned active parcels."
+            }), null);
+        }
+
         // Active (non-Delivered) weight already on the truck, not counting this parcel (when it is being updated).
         var assignedWeight = await _db.Parcels
             .Where(p => p.TruckId == truck.TruckCode && p.Id != ignoreParcelId && p.Status != ParcelStatus.Delivered)
@@ -435,9 +472,13 @@ public class ParcelsController : ControllerBase
             _db.ChangeTracker.Clear();
             await _alerts.RaiseParcelProcessingFailedAsync(parcelId, trackingNumber, reason, isTechnicalFailure: true);
         }
-        catch
+        catch (Exception ex)
         {
-            // Never mask the original technical exception if alert persistence also fails.
+            // Never mask the original technical exception if alert persistence also fails,
+            // but log the failure for operational visibility.
+            _logger?.LogError(ex,
+                "Failed to persist technical ParcelProcessingFailed alert for parcel '{TrackingNumber}' ({ParcelId}).",
+                trackingNumber, parcelId);
         }
     }
 }
