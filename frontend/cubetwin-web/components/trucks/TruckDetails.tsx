@@ -72,6 +72,10 @@ export default function TruckDetails({
       p.truckId !== null &&
       p.truckId.toLowerCase() === truck.truckCode.toLowerCase(),
   );
+  const activeParcels = assignedParcels.filter((p) => p.status !== "Delivered");
+  const deliveredParcels = assignedParcels.filter(
+    (p) => p.status === "Delivered",
+  );
 
   const rows: { label: string; value: ReactNode }[] = [
     { label: "Truck code", value: truck.truckCode },
@@ -83,9 +87,9 @@ export default function TruckDetails({
       value: formatDimensionsM(truck.lengthM, truck.widthM, truck.heightM),
     },
     { label: "Maximum weight capacity", value: kg(truck.maxWeightCapacityKg) },
-    { label: "Assigned weight", value: kg(truck.assignedWeight) },
-    { label: "Remaining weight", value: kg(truck.remainingWeight) },
-    { label: "Assigned parcels", value: truck.parcelCount },
+    { label: "Active assigned weight", value: kg(truck.assignedWeight) },
+    { label: "Remaining capacity", value: kg(truck.remainingWeight) },
+    { label: "Active parcels", value: truck.parcelCount },
   ];
 
   return (
@@ -147,12 +151,12 @@ export default function TruckDetails({
         <section className="mt-6">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-900">
-              Assigned Parcels
+              Active Load
             </h3>
             {!loading && !loadError && (
               <span className="text-xs text-slate-500">
-                {assignedParcels.length}{" "}
-                {assignedParcels.length === 1 ? "parcel" : "parcels"}
+                {activeParcels.length}{" "}
+                {activeParcels.length === 1 ? "active parcel" : "active parcels"}
               </span>
             )}
           </div>
@@ -180,15 +184,15 @@ export default function TruckDetails({
                 Try again
               </button>
             </div>
-          ) : assignedParcels.length === 0 ? (
+          ) : activeParcels.length === 0 ? (
             <div className="flex min-h-32 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center">
               <Package className="h-5 w-5 text-slate-400" />
               <p className="mt-2 text-sm font-medium text-slate-700">
-                No parcels assigned
+                No active cargo assigned
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                This truck currently has no assigned parcels. Assign parcels
-                from Parcel Management.
+                This truck currently has no active (non-Delivered) parcels. Assign
+                parcels from Parcel Management or 3D Load Planner.
               </p>
             </div>
           ) : (
@@ -204,7 +208,7 @@ export default function TruckDetails({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {assignedParcels.map((p) => (
+                  {activeParcels.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-900">
                         {p.trackingNumber}
@@ -228,6 +232,56 @@ export default function TruckDetails({
             </div>
           )}
         </section>
+
+        {!loading && !loadError && deliveredParcels.length > 0 && (
+          <section className="mt-6">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-700">
+                  Delivered History
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Historical deliveries retained for tracking · Excluded from active capacity
+                </p>
+              </div>
+              <span className="text-xs text-slate-500">
+                {deliveredParcels.length}{" "}
+                {deliveredParcels.length === 1 ? "parcel" : "parcels"}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50/50">
+              <table className="w-full min-w-[460px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-100/70 text-xs uppercase text-slate-500">
+                    <th className="px-3 py-2 font-medium">Tracking #</th>
+                    <th className="px-3 py-2 font-medium">Destination</th>
+                    <th className="px-3 py-2 font-medium">Weight</th>
+                    <th className="px-3 py-2 font-medium">Seq.</th>
+                    <th className="px-3 py-2 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {deliveredParcels.map((p) => (
+                    <tr key={p.id} className="text-slate-600 hover:bg-slate-100/50">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-700">
+                        {p.trackingNumber}
+                      </td>
+                      <td className="px-3 py-2.5">{p.destination}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        {p.weightKg} kg
+                      </td>
+                      <td className="px-3 py-2.5">{p.deliverySequence}</td>
+                      <td className="px-3 py-2.5">
+                        <StatusBadge status={p.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
       </aside>
     </div>
   );

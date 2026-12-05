@@ -86,7 +86,8 @@ public class ControlTowerContextBuilder
                         heightM = t.Height,
                         maxWeightCapacityKg = t.MaxWeightCapacity,
                         assignedWeightKg = snapshot.Parcels
-                            .Where(p => string.Equals(p.TruckId, t.TruckCode, StringComparison.OrdinalIgnoreCase))
+                            .Where(p => string.Equals(p.TruckId, t.TruckCode, StringComparison.OrdinalIgnoreCase)
+                                        && p.Status != ParcelStatus.Delivered)
                             .Sum(p => p.Weight)
                     }),
                     loadingPlanCount = snapshot.LoadingPlans.Count,

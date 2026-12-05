@@ -106,10 +106,10 @@ public class TrucksController : ControllerBase
 
         var parcels = await _db.Parcels
             .Where(p => p.TruckId == truck.TruckCode)
-            .Select(p => p.Weight)
+            .Select(p => new { p.Weight, p.Status })
             .ToListAsync();
 
-        // Parcels reference the truck by its code, so the code is locked while parcels use it.
+        // Parcels reference the truck by its code, so the code is locked while any parcel (including Delivered history) uses it.
         if (code != truck.TruckCode && parcels.Count > 0)
         {
             return Conflict(new ProblemDetails
@@ -121,8 +121,10 @@ public class TrucksController : ControllerBase
             });
         }
 
-        // The new capacity must still hold the parcels already assigned.
-        var assignedWeight = parcels.Sum();
+        // The new capacity must still hold the active (non-Delivered) parcels currently assigned.
+        var assignedWeight = parcels
+            .Where(p => p.Status != ParcelStatus.Delivered)
+            .Sum(p => p.Weight);
         if (request.MaxWeightCapacityKg < assignedWeight)
         {
             return Conflict(new ProblemDetails
@@ -266,8 +268,10 @@ public class TrucksController : ControllerBase
             .Select(t => new
             {
                 Truck = t,
-                ParcelCount = t.Parcels.Count(),
-                AssignedWeight = t.Parcels.Sum(p => p.Weight)
+                ParcelCount = t.Parcels.Count(p => p.Status != ParcelStatus.Delivered),
+                AssignedWeight = t.Parcels
+                    .Where(p => p.Status != ParcelStatus.Delivered)
+                    .Sum(p => p.Weight)
             })
             .ToListAsync();
 

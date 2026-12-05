@@ -345,9 +345,13 @@ public class ParcelsController : ControllerBase
             return (ValidationProblem(ModelState), null);
         }
 
-        // Weight already on the truck, not counting this parcel (when it is being updated).
+        // Delivered parcels retain their historical truck assignment but do not consume active capacity.
+        if (request.Status == ParcelStatus.Delivered)
+            return (null, truck.TruckCode);
+
+        // Active (non-Delivered) weight already on the truck, not counting this parcel (when it is being updated).
         var assignedWeight = await _db.Parcels
-            .Where(p => p.TruckId == truck.TruckCode && p.Id != ignoreParcelId)
+            .Where(p => p.TruckId == truck.TruckCode && p.Id != ignoreParcelId && p.Status != ParcelStatus.Delivered)
             .SumAsync(p => p.Weight);
 
         if (assignedWeight + request.WeightKg > truck.MaxWeightCapacity)

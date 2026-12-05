@@ -400,7 +400,7 @@ public class AlertService : IAlertService
         if (truck is null || truck.MaxWeightCapacity <= 0) return;
 
         var assignedWeight = await _db.Parcels
-            .Where(p => p.TruckId == truck.TruckCode)
+            .Where(p => p.TruckId == truck.TruckCode && p.Status != ParcelStatus.Delivered)
             .SumAsync(p => p.Weight, ct);
 
         var utilizationPercent = (assignedWeight / truck.MaxWeightCapacity) * 100m;

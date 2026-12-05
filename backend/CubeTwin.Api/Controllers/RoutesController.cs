@@ -317,7 +317,9 @@ public class RoutesController : ControllerBase
             return ValidationProblem(ModelState);
         }
 
-        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
+        var route = await _db.Routes
+            .Include(r => r.Truck)
+            .FirstOrDefaultAsync(r => r.Id == routeId);
         if (route is null) return NotFound(RouteNotFoundProblem(routeId));
 
         if (!IsActiveRouteStatus(route.Status))
@@ -361,7 +363,9 @@ public class RoutesController : ControllerBase
             stop.Status != RouteStopStatus.Skipped &&
             nextStatus == RouteStopStatus.Skipped;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await using var transaction = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
 
         stop.StopName = request.StopName.Trim();
         stop.Destination = request.Destination.Trim();
@@ -372,6 +376,7 @@ public class RoutesController : ControllerBase
         stop.ActualArrival = request.ActualArrival;
 
         // Synchronize assigned parcels to Delivered when a stop transitions to Completed.
+        var deliveredCount = 0;
         if (nextStatus == RouteStopStatus.Completed)
         {
             var assignedParcels = await _db.RouteStopParcels
@@ -381,7 +386,11 @@ public class RoutesController : ControllerBase
 
             foreach (var assignedParcel in assignedParcels)
             {
-                assignedParcel.Status = ParcelStatus.Delivered;
+                if (assignedParcel.Status != ParcelStatus.Delivered)
+                {
+                    assignedParcel.Status = ParcelStatus.Delivered;
+                    deliveredCount++;
+                }
             }
         }
 
@@ -411,6 +420,10 @@ public class RoutesController : ControllerBase
         try
         {
             await _db.SaveChangesAsync();
+            if (deliveredCount > 0 && route.Truck is not null)
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(route.Truck.TruckCode);
+            }
             if (skippedOnActiveRoute)
             {
                 await _alerts.CreateAlertAsync(new CreateAlertRequest
@@ -426,11 +439,13 @@ public class RoutesController : ControllerBase
                     TruckId = route.TruckId
                 });
             }
-            await transaction.CommitAsync();
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
-            await transaction.RollbackAsync();
+            if (transaction is not null)
+                await transaction.RollbackAsync();
             if (await SequenceExists(routeId, request.SequenceNumber, stopId))
             {
                 return ConflictProblem("Duplicate stop sequence number",
@@ -564,10 +579,14 @@ public class RoutesController : ControllerBase
                 $"on route '{activeConflict.RouteCode}'.");
         }
 
-        var currentRouteWeight = await GetRouteAssignedWeight(routeId);
-        if (currentRouteWeight + parcel.Weight > route.Truck.MaxWeightCapacity)
+        // Validate against the truck's total active (non-Delivered) load across all routes and assignments.
+        var activeTruckOtherWeight = await _db.Parcels
+            .Where(p => p.TruckId == route.Truck.TruckCode && p.Status != ParcelStatus.Delivered && p.Id != parcel.Id)
+            .SumAsync(p => p.Weight);
+
+        if (activeTruckOtherWeight + parcel.Weight > route.Truck.MaxWeightCapacity)
         {
-            var remaining = Math.Max(0, route.Truck.MaxWeightCapacity - currentRouteWeight);
+            var remaining = Math.Max(0, route.Truck.MaxWeightCapacity - activeTruckOtherWeight);
             return ConflictProblem("Truck capacity exceeded",
                 $"Route '{route.RouteCode}' (truck '{route.Truck.TruckCode}') has {remaining} kg of capacity left " +
                 $"(max {route.Truck.MaxWeightCapacity} kg), but parcel '{parcel.TrackingNumber}' weighs {parcel.Weight} kg.");

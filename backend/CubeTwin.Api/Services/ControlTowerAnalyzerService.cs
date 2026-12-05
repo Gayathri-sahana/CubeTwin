@@ -220,7 +220,9 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
                 .Where(lp => lp.Status is LoadingPlanStatus.Draft or LoadingPlanStatus.Confirmed)
                 .ToList();
 
-            var assignedWeightKg = assignedParcels.Sum(p => p.Weight);
+            var assignedWeightKg = assignedParcels
+                .Where(p => p.Status != ParcelStatus.Delivered)
+                .Sum(p => p.Weight);
             var weightPct = truck.MaxWeightCapacity > 0m
                 ? (assignedWeightKg / truck.MaxWeightCapacity) * 100m
                 : 0m;

@@ -97,7 +97,7 @@ public class LoadPlanService : ILoadPlanService
         var selectedIds = parcels.Select(p => p.Id).ToHashSet();
         var existingOtherWeightKg = await _db.Parcels
             .AsNoTracking()
-            .Where(p => p.TruckId == truck.TruckCode && !selectedIds.Contains(p.Id))
+            .Where(p => p.TruckId == truck.TruckCode && p.Status != ParcelStatus.Delivered && !selectedIds.Contains(p.Id))
             .SumAsync(p => p.Weight, ct);
 
         var remainingTruckWeightKg = Math.Max(0m, truck.MaxWeightCapacity - existingOtherWeightKg);
@@ -256,7 +256,7 @@ public class LoadPlanService : ILoadPlanService
 
             var otherAssignedWeight = await _db.Parcels
                 .AsNoTracking()
-                .Where(p => p.TruckId == truck.TruckCode && !placedParcelIds.Contains(p.Id))
+                .Where(p => p.TruckId == truck.TruckCode && p.Status != ParcelStatus.Delivered && !placedParcelIds.Contains(p.Id))
                 .SumAsync(p => p.Weight, ct);
 
             if (otherAssignedWeight + totalPlacedWeight > truck.MaxWeightCapacity)
