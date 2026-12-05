@@ -89,12 +89,15 @@ export default function NotificationBell() {
     };
   }, [pathname]);
 
-  // Keep unread count (and open dropdown) in sync when read actions happen anywhere in the app.
+  // Keep unread count (and open dropdown) in sync when read or alert actions happen elsewhere in the app.
   useEffect(() => {
-    function onUpdated() {
-      refreshUnreadCount();
+    function onUpdated(event: Event) {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === "notification-bell") return;
       if (open) {
         loadLatestNotifications();
+      } else {
+        refreshUnreadCount();
       }
     }
     window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated);
@@ -143,7 +146,7 @@ export default function NotificationBell() {
         prev.map((item) => (item.id === id ? updated : item)),
       );
       await refreshUnreadCount();
-      emitNotificationsUpdated();
+      emitNotificationsUpdated("notification-bell");
     } catch (error) {
       setListError(errorText(error, "Could not mark notification as read."));
     } finally {
@@ -158,7 +161,7 @@ export default function NotificationBell() {
     try {
       await markAllNotificationsRead();
       await loadLatestNotifications();
-      emitNotificationsUpdated();
+      emitNotificationsUpdated("notification-bell");
     } catch (error) {
       setListError(
         errorText(error, "Could not mark all notifications as read."),

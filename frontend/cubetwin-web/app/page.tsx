@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
   Boxes,
   Loader2,
   Package,
+  RefreshCw,
   Truck,
 } from "lucide-react";
 import ParcelTrendsChart from "@/components/dashboard/ParcelTrendsChart";
@@ -17,14 +18,14 @@ import { getParcels } from "@/lib/api/parcels";
 import { getTrucks } from "@/lib/api/trucks";
 
 type LiveKpis = {
-  totalParcels: number;
-  unassignedParcels: number;
-  totalTrucks: number;
-  availableTrucks: number;
-  loadPlannerReady: number;
-  verifiedParcels: number;
-  totalExceptions: number;
-  healthStatus: string;
+  totalParcels: number | null;
+  unassignedParcels: number | null;
+  totalTrucks: number | null;
+  availableTrucks: number | null;
+  loadPlannerReady: number | null;
+  verifiedParcels: number | null;
+  totalExceptions: number | null;
+  healthStatus: string | null;
 };
 
 export default function Home() {
@@ -32,42 +33,126 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
+  const loadKpis = useCallback(async () => {
+    const [parcelsRes, trucksRes, cvRes, ctRes] = await Promise.allSettled([
       getParcels(),
       getTrucks(),
       getConveyorVisionDashboard(),
       getControlTowerOverview(),
-    ])
-      .then(([parcels, trucks, cvDash, ctOverview]) => {
-        if (cancelled) return;
-        setKpis({
-          totalParcels: parcels.length,
-          unassignedParcels: parcels.filter((p) => p.truckId === null).length,
-          totalTrucks: trucks.length,
-          availableTrucks: trucks.filter((t) => t.status === "Available")
-            .length,
-          loadPlannerReady: cvDash.loadPlannerReadyCount,
-          verifiedParcels: cvDash.verifiedParcels,
-          totalExceptions: ctOverview.totalExceptions,
-          healthStatus: ctOverview.overallHealthStatus,
-        });
-        setError("");
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Could not load live operational KPIs from the backend.",
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    ]);
 
+    const failures: string[] = [];
+    if (parcelsRes.status === "rejected") failures.push("Parcels");
+    if (trucksRes.status === "rejected") failures.push("Trucks");
+    if (cvRes.status === "rejected") failures.push("Conveyor Vision");
+    if (ctRes.status === "rejected") failures.push("Control Tower");
+
+    const anySucceeded = failures.length < 4;
+    if (anySucceeded) {
+      setKpis({
+        totalParcels:
+          parcelsRes.status === "fulfilled" ? parcelsRes.value.length : null,
+        unassignedParcels:
+          parcelsRes.status === "fulfilled"
+            ? parcelsRes.value.filter((p) => p.truckId === null).length
+            : null,
+        totalTrucks:
+          trucksRes.status === "fulfilled" ? trucksRes.value.length : null,
+        availableTrucks:
+          trucksRes.status === "fulfilled"
+            ? trucksRes.value.filter((t) => t.status === "Available").length
+            : null,
+        loadPlannerReady:
+          cvRes.status === "fulfilled"
+            ? cvRes.value.loadPlannerReadyCount
+            : null,
+        verifiedParcels:
+          cvRes.status === "fulfilled" ? cvRes.value.verifiedParcels : null,
+        totalExceptions:
+          ctRes.status === "fulfilled" ? ctRes.value.totalExceptions : null,
+        healthStatus:
+          ctRes.status === "fulfilled" ? ctRes.value.overallHealthStatus : null,
+      });
+    } else {
+      setKpis(null);
+    }
+
+    if (failures.length > 0) {
+      setError(
+        failures.length === 4
+          ? "Could not load live operational KPIs from the backend."
+          : `Some live KPI sources could not be loaded: ${failures.join(", ")}.`,
+      );
+    } else {
+      setError("");
+    }
+
+    setLoading(false);
+  }, []);
+
+  function handleRetryKpis() {
+    setLoading(true);
+    setError("");
+    void loadKpis();
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.allSettled([
+      getParcels(),
+      getTrucks(),
+      getConveyorVisionDashboard(),
+      getControlTowerOverview(),
+    ]).then(([parcelsRes, trucksRes, cvRes, ctRes]) => {
+      if (cancelled) return;
+      const failures: string[] = [];
+      if (parcelsRes.status === "rejected") failures.push("Parcels");
+      if (trucksRes.status === "rejected") failures.push("Trucks");
+      if (cvRes.status === "rejected") failures.push("Conveyor Vision");
+      if (ctRes.status === "rejected") failures.push("Control Tower");
+
+      if (failures.length < 4) {
+        setKpis({
+          totalParcels:
+            parcelsRes.status === "fulfilled" ? parcelsRes.value.length : null,
+          unassignedParcels:
+            parcelsRes.status === "fulfilled"
+              ? parcelsRes.value.filter((p) => p.truckId === null).length
+              : null,
+          totalTrucks:
+            trucksRes.status === "fulfilled" ? trucksRes.value.length : null,
+          availableTrucks:
+            trucksRes.status === "fulfilled"
+              ? trucksRes.value.filter((t) => t.status === "Available").length
+              : null,
+          loadPlannerReady:
+            cvRes.status === "fulfilled"
+              ? cvRes.value.loadPlannerReadyCount
+              : null,
+          verifiedParcels:
+            cvRes.status === "fulfilled" ? cvRes.value.verifiedParcels : null,
+          totalExceptions:
+            ctRes.status === "fulfilled" ? ctRes.value.totalExceptions : null,
+          healthStatus:
+            ctRes.status === "fulfilled"
+              ? ctRes.value.overallHealthStatus
+              : null,
+        });
+      } else {
+        setKpis(null);
+      }
+
+      if (failures.length > 0) {
+        setError(
+          failures.length === 4
+            ? "Could not load live operational KPIs from the backend."
+            : `Some live KPI sources could not be loaded: ${failures.join(", ")}.`,
+        );
+      } else {
+        setError("");
+      }
+      setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
@@ -77,29 +162,48 @@ export default function Home() {
     ? [
         {
           title: "Total Parcels",
-          value: String(kpis.totalParcels),
-          note: `${kpis.unassignedParcels} unassigned · Live Supabase`,
+          value: kpis.totalParcels !== null ? String(kpis.totalParcels) : "—",
+          note:
+            kpis.unassignedParcels !== null
+              ? `${kpis.unassignedParcels} unassigned · Live Supabase`
+              : "Unavailable",
           icon: Package,
           href: "/parcels",
         },
         {
           title: "Fleet Trucks",
-          value: `${kpis.availableTrucks} / ${kpis.totalTrucks}`,
-          note: `${kpis.availableTrucks} available · Live Supabase`,
+          value:
+            kpis.availableTrucks !== null && kpis.totalTrucks !== null
+              ? `${kpis.availableTrucks} / ${kpis.totalTrucks}`
+              : "—",
+          note:
+            kpis.availableTrucks !== null
+              ? `${kpis.availableTrucks} available · Live Supabase`
+              : "Unavailable",
           icon: Truck,
           href: "/trucks",
         },
         {
           title: "Load-Planner Ready",
-          value: String(kpis.loadPlannerReady),
-          note: `${kpis.verifiedParcels} AI/vision verified · Live DB`,
+          value:
+            kpis.loadPlannerReady !== null
+              ? String(kpis.loadPlannerReady)
+              : "—",
+          note:
+            kpis.verifiedParcels !== null
+              ? `${kpis.verifiedParcels} AI/vision verified · Live DB`
+              : "Unavailable",
           icon: Boxes,
           href: "/load-planner",
         },
         {
-          title: "Control Tower Alerts",
-          value: String(kpis.totalExceptions),
-          note: `Status: ${kpis.healthStatus} · Live Analysis`,
+          title: "Control Tower Exceptions",
+          value:
+            kpis.totalExceptions !== null ? String(kpis.totalExceptions) : "—",
+          note:
+            kpis.healthStatus !== null
+              ? `Status: ${kpis.healthStatus} · Live Analysis`
+              : "Unavailable",
           icon: AlertTriangle,
           href: "/control-tower",
         },
@@ -121,9 +225,18 @@ export default function Home() {
       {error && (
         <div
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
         >
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={handleRetryKpis}
+            disabled={loading}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Retry
+          </button>
         </div>
       )}
 

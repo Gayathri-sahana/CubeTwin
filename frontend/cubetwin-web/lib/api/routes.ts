@@ -1,3 +1,4 @@
+import type { AlertDetail } from "@/lib/types/alert";
 import type {
   CreateRouteInput,
   CreateRouteStopInput,
@@ -97,4 +98,25 @@ export async function unassignParcelFromStop(
     `/api/routes/${routeId}/stops/${stopId}/parcels/${parcelId}`,
     { method: "DELETE" },
   );
+}
+
+export type ReportDeliveryExceptionInput = {
+  reason: string;
+  actorDisplayName?: string;
+};
+
+export async function reportDeliveryException(
+  routeId: string,
+  stopId: string,
+  parcelId: string,
+  input: ReportDeliveryExceptionInput,
+): Promise<AlertDetail> {
+  const response = await request(
+    `/api/routes/${routeId}/stops/${stopId}/parcels/${parcelId}/delivery-exception`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return response.json();
 }

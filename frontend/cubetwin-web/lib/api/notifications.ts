@@ -11,9 +11,17 @@ import { request } from "@/lib/api/parcels";
 
 export const NOTIFICATIONS_UPDATED_EVENT = "cubetwin:notifications-updated";
 
-export function emitNotificationsUpdated() {
+export type NotificationsUpdatedDetail = {
+  source?: string;
+};
+
+export function emitNotificationsUpdated(source?: string) {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(NOTIFICATIONS_UPDATED_EVENT));
+    window.dispatchEvent(
+      new CustomEvent<NotificationsUpdatedDetail>(NOTIFICATIONS_UPDATED_EVENT, {
+        detail: { source },
+      }),
+    );
   }
 }
 

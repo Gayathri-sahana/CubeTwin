@@ -140,9 +140,11 @@ export default function NotificationsCentrePage() {
     };
   }, [activeRole, readFilter, page]);
 
-  // Keep in sync when notifications are marked read from the header bell.
+  // Keep in sync when notifications are updated from the header bell or other pages.
   useEffect(() => {
-    function onUpdated() {
+    function onUpdated(event: Event) {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === "notifications-page") return;
       fetchNotifications();
     }
     window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated);
@@ -169,7 +171,7 @@ export default function NotificationsCentrePage() {
     try {
       await markNotificationRead(notification.id);
       await fetchNotifications();
-      emitNotificationsUpdated();
+      emitNotificationsUpdated("notifications-page");
       showSuccess(`Marked ${notification.alertCode} notification as read.`);
     } catch (error) {
       setActionError(errorText(error, "Could not mark notification as read."));
@@ -185,7 +187,7 @@ export default function NotificationsCentrePage() {
     try {
       const result = await markAllNotificationsRead(activeRole);
       await fetchNotifications();
-      emitNotificationsUpdated();
+      emitNotificationsUpdated("notifications-page");
       showSuccess(
         result.updatedCount === 0
           ? "No unread notifications to update."

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState, type FormEvent } from "react";
+import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CheckSquare,
   Loader2,
+  RefreshCw,
   Save,
 } from "lucide-react";
 import ConveyorVisionNav from "@/components/conveyor-vision/ConveyorVisionNav";
@@ -20,6 +21,7 @@ import {
   updateParcelMeasurements,
   verifyParcelMeasurements,
 } from "@/lib/api/conveyor-vision";
+import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import type { ConveyorVisionParcel } from "@/lib/types/conveyor-vision";
 import { calculateVolumeM3 } from "@/lib/utils/units";
 
@@ -34,6 +36,7 @@ function VerifyContent() {
   const [selectedId, setSelectedId] = useState(idParam ?? "");
   const [parcel, setParcel] = useState<ConveyorVisionParcel | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -61,16 +64,50 @@ function VerifyContent() {
     setConfirmCheck(p.measurementStatus === "VERIFIED");
   }
 
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoading(true);
+  const loadQueue = useCallback(async () => {
+    try {
+      const list = await getConveyorVisionParcels({ method: "IMAGE" });
+      setCandidates(list);
+      setLoadError("");
       setError("");
-      try {
-        const list = await getConveyorVisionParcels({ method: "IMAGE" });
-        if (cancelled) return;
-        setCandidates(list);
 
+      const targetId =
+        idParam ||
+        list.find((p) => p.measurementStatus !== "VERIFIED")?.id ||
+        list[0]?.id ||
+        "";
+      setSelectedId(targetId);
+      if (targetId) {
+        const detail = await getConveyorVisionParcel(targetId);
+        hydrateForm(detail);
+      } else {
+        setParcel(null);
+      }
+    } catch (err) {
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "Could not load verification queue.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [idParam]);
+
+  function handleRetryLoad() {
+    setLoading(true);
+    setLoadError("");
+    void loadQueue();
+  }
+
+  useEffect(() => {
+    let active = true;
+    getConveyorVisionParcels({ method: "IMAGE" })
+      .then(async (list) => {
+        if (!active) return;
+        setCandidates(list);
+        setLoadError("");
+        setError("");
         const targetId =
           idParam ||
           list.find((p) => p.measurementStatus !== "VERIFIED")?.id ||
@@ -79,23 +116,25 @@ function VerifyContent() {
         setSelectedId(targetId);
         if (targetId) {
           const detail = await getConveyorVisionParcel(targetId);
-          if (!cancelled) hydrateForm(detail);
+          if (active) hydrateForm(detail);
+        } else {
+          setParcel(null);
         }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
+      })
+      .catch((err) => {
+        if (active) {
+          setLoadError(
             err instanceof Error
               ? err.message
               : "Could not load verification queue.",
           );
         }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    load();
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, [idParam]);
 
@@ -144,6 +183,10 @@ function VerifyContent() {
         fragile,
       });
       hydrateForm(updated);
+      setCandidates((prev) =>
+        prev.map((c) => (c.id === updated.id ? updated : c)),
+      );
+      emitNotificationsUpdated();
       setSuccess("Estimated measurements saved.");
     } catch (err) {
       setError(
@@ -184,6 +227,10 @@ function VerifyContent() {
         confirmVerification: true,
       });
       hydrateForm(verified);
+      setCandidates((prev) =>
+        prev.map((c) => (c.id === verified.id ? verified : c)),
+      );
+      emitNotificationsUpdated();
       setSuccess(
         `Parcel ${verified.trackingNumber} is now VERIFIED and ready for 3D Load Planning.`,
       );
@@ -219,6 +266,25 @@ function VerifyContent() {
         <div className="flex min-h-48 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-500">
           <Loader2 className="h-5 w-5 animate-spin" />
           Loading verification queue...
+        </div>
+      ) : loadError ? (
+        <div
+          role="alert"
+          className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50 px-6 text-center"
+        >
+          <AlertCircle className="h-8 w-8 text-red-500" />
+          <p className="mt-2 text-sm font-medium text-red-900">
+            Could not load verification queue
+          </p>
+          <p className="mt-1 max-w-md text-xs text-red-700">{loadError}</p>
+          <button
+            type="button"
+            onClick={handleRetryLoad}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Retry
+          </button>
         </div>
       ) : candidates.length === 0 ? (
         <div className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">

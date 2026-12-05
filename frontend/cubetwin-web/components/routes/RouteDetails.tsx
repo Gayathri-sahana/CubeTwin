@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Loader2,
@@ -14,6 +15,7 @@ import {
   Truck as TruckIcon,
   X,
 } from "lucide-react";
+import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import { getParcels } from "@/lib/api/parcels";
 import {
   getActiveTruckParcels,
@@ -24,6 +26,7 @@ import {
   assignParcelToStop,
   deleteRouteStop,
   getRoute,
+  reportDeliveryException,
   unassignParcelFromStop,
   updateRouteStop,
 } from "@/lib/api/routes";
@@ -110,6 +113,16 @@ export default function RouteDetails({
   } | null>(null);
   const [removingParcelBusy, setRemovingParcelBusy] = useState(false);
   const [removeParcelError, setRemoveParcelError] = useState("");
+
+  // Driver delivery exception modal state
+  const [exceptionTarget, setExceptionTarget] = useState<{
+    stop: RouteStop;
+    parcel: RouteStopParcel;
+  } | null>(null);
+  const [exceptionReason, setExceptionReason] = useState("");
+  const [exceptionDriverName, setExceptionDriverName] = useState("");
+  const [exceptionBusy, setExceptionBusy] = useState(false);
+  const [exceptionError, setExceptionError] = useState("");
 
   function showBanner(message: string) {
     setBannerMessage(message);
@@ -239,8 +252,52 @@ export default function RouteDetails({
       showBanner(`Stop "${input.stopName}" added.`);
     }
     closeStopForm();
-    await fetchRouteDetail();
+    await Promise.all([fetchRouteDetail(), fetchParcelsList()]);
+    emitNotificationsUpdated();
     onRouteChanged();
+  }
+
+  function openExceptionModal(stop: RouteStop, parcel: RouteStopParcel) {
+    setExceptionTarget({ stop, parcel });
+    setExceptionReason("");
+    setExceptionDriverName("");
+    setExceptionError("");
+  }
+
+  async function submitDeliveryException() {
+    if (!route || !exceptionTarget || exceptionBusy) return;
+    const trimmedReason = exceptionReason.trim();
+    if (!trimmedReason) {
+      setExceptionError("Reason is required when reporting a delivery exception.");
+      return;
+    }
+
+    setExceptionBusy(true);
+    setExceptionError("");
+    try {
+      const alert = await reportDeliveryException(
+        route.id,
+        exceptionTarget.stop.id,
+        exceptionTarget.parcel.parcelId,
+        {
+          reason: trimmedReason,
+          actorDisplayName: exceptionDriverName.trim() || undefined,
+        },
+      );
+      showBanner(
+        `Delivery exception reported for ${exceptionTarget.parcel.trackingNumber} (Alert ${alert.alertCode}).`,
+      );
+      setExceptionTarget(null);
+      await Promise.all([fetchRouteDetail(), fetchParcelsList()]);
+      emitNotificationsUpdated();
+      onRouteChanged();
+    } catch (error) {
+      setExceptionError(
+        errorText(error, "Could not report delivery exception."),
+      );
+    } finally {
+      setExceptionBusy(false);
+    }
   }
 
   function askDeleteStop(stop: RouteStop) {
@@ -646,15 +703,24 @@ export default function RouteDetails({
                                     <th className="px-3 py-1.5 font-medium">
                                       Status
                                     </th>
-                                    {canRemoveParcel && (
+                                    {(canRemoveParcel ||
+                                      (routeActive &&
+                                        (stop.status === "Pending" ||
+                                          stop.status === "Arrived"))) && (
                                       <th className="px-3 py-1.5 text-right font-medium">
-                                        Remove
+                                        Actions
                                       </th>
                                     )}
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
-                                  {stop.parcels.map((p) => (
+                                  {stop.parcels.map((p) => {
+                                    const canReportException =
+                                      routeActive &&
+                                      (stop.status === "Pending" ||
+                                        stop.status === "Arrived") &&
+                                      p.status !== "Delivered";
+                                    return (
                                     <tr
                                       key={p.parcelId}
                                       className="hover:bg-slate-50"
@@ -676,22 +742,45 @@ export default function RouteDetails({
                                       <td className="px-3 py-2">
                                         <StatusBadge status={p.status} />
                                       </td>
-                                      {canRemoveParcel && (
-                                        <td className="px-3 py-2 text-right">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              askRemoveParcel(stop, p)
-                                            }
-                                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                            aria-label={`Remove ${p.trackingNumber} from ${stop.stopName}`}
-                                          >
-                                            <Trash2 className="h-3.5 w-3.5" />
-                                          </button>
+                                      {(canRemoveParcel ||
+                                        (routeActive &&
+                                          (stop.status === "Pending" ||
+                                            stop.status === "Arrived"))) && (
+                                        <td className="whitespace-nowrap px-3 py-2 text-right">
+                                          <div className="inline-flex items-center justify-end gap-1">
+                                            {canReportException && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  openExceptionModal(stop, p)
+                                                }
+                                                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                                                aria-label={`Report delivery exception for ${p.trackingNumber}`}
+                                                title="Report delivery exception"
+                                              >
+                                                <AlertTriangle className="h-3.5 w-3.5" />
+                                                Exception
+                                              </button>
+                                            )}
+                                            {canRemoveParcel && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  askRemoveParcel(stop, p)
+                                                }
+                                                className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                                aria-label={`Remove ${p.trackingNumber} from ${stop.stopName}`}
+                                                title="Remove from stop"
+                                              >
+                                                <Trash2 className="h-3.5 w-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
                                         </td>
                                       )}
                                     </tr>
-                                  ))}
+                                    );
+                                  })}
                                 </tbody>
                               </table>
                             </div>
@@ -912,6 +1001,108 @@ export default function RouteDetails({
                 className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {removingParcelBusy ? "Removing..." : "Remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Report Delivery Exception Modal */}
+      {exceptionTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-slate-900/50"
+            onClick={() => !exceptionBusy && setExceptionTarget(null)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Report delivery exception"
+            className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Report Delivery Exception
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Parcel{" "}
+                  <span className="font-medium text-slate-800">
+                    {exceptionTarget.parcel.trackingNumber}
+                  </span>{" "}
+                  at stop{" "}
+                  <span className="font-medium text-slate-800">
+                    {exceptionTarget.stop.stopName}
+                  </span>
+                  . This marks the parcel as Exception and raises a High-severity
+                  operational alert.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !exceptionBusy && setExceptionTarget(null)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Close delivery exception dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-slate-700">
+                  Exception Reason <span className="text-red-600">*</span>
+                </span>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={exceptionReason}
+                  onChange={(e) => setExceptionReason(e.target.value)}
+                  placeholder="e.g. Recipient unavailable at delivery gate"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-slate-700">
+                  Driver Name (optional)
+                </span>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={exceptionDriverName}
+                  onChange={(e) => setExceptionDriverName(e.target.value)}
+                  placeholder="e.g. Driver Name"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+              </label>
+            </div>
+
+            {exceptionError && (
+              <p
+                role="alert"
+                className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                {exceptionError}
+              </p>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExceptionTarget(null)}
+                disabled={exceptionBusy}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={submitDeliveryException}
+                disabled={exceptionBusy}
+                className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {exceptionBusy ? "Reporting..." : "Report Exception"}
               </button>
             </div>
           </div>

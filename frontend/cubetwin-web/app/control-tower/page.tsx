@@ -67,16 +67,11 @@ export default function ControlTowerPage() {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
 
   const inFlightRef = useRef(false);
-  const fetchControlTowerRef = useRef<
-    () => Promise<{
-      ov: ControlTowerOverview;
-      exList: ControlTowerException[];
-      recs: ControlTowerRecommendationsResponse;
-    }>
-  >(null!);
+  const filtersInitializedRef = useRef(false);
+  const fetchControlTowerRef = useRef<() => Promise<void>>(null!);
 
   const fetchControlTower = useCallback(async () => {
-    const [ov, exList, recs] = await Promise.all([
+    const [ovRes, exRes, recRes] = await Promise.allSettled([
       getControlTowerOverview(),
       getControlTowerExceptions({
         severity: severityFilter,
@@ -85,7 +80,39 @@ export default function ControlTowerPage() {
       }),
       getControlTowerRecommendations(),
     ]);
-    return { ov, exList, recs };
+
+    const failures: string[] = [];
+    if (ovRes.status === "fulfilled") {
+      setOverview(ovRes.value);
+    } else {
+      failures.push("overview");
+    }
+
+    if (exRes.status === "fulfilled") {
+      setExceptions(exRes.value);
+    } else {
+      failures.push("exceptions");
+    }
+
+    if (recRes.status === "fulfilled") {
+      setRecommendations(recRes.value);
+    } else {
+      failures.push("recommendations");
+    }
+
+    if (failures.length < 3) {
+      setLastRefreshedAt(new Date());
+    }
+
+    if (failures.length === 3) {
+      setError("Could not load Control Tower operational data.");
+    } else if (failures.length > 0) {
+      setError(
+        `Partial Control Tower load: could not refresh ${failures.join(", ")}.`,
+      );
+    } else {
+      setError("");
+    }
   }, [severityFilter, categoryFilter, entityTypeFilter]);
 
   useEffect(() => {
@@ -98,13 +125,6 @@ export default function ControlTowerPage() {
       inFlightRef.current = true;
       fetchControlTowerRef
         .current()
-        .then(({ ov, exList, recs }) => {
-          setOverview(ov);
-          setExceptions(exList);
-          setRecommendations(recs);
-          setError("");
-          setLastRefreshedAt(new Date());
-        })
         .catch(() => {
           // Keep current view if a background realtime refresh fails
         })
@@ -119,18 +139,7 @@ export default function ControlTowerPage() {
     inFlightRef.current = true;
     setRefreshing(true);
     try {
-      const { ov, exList, recs } = await fetchControlTower();
-      setOverview(ov);
-      setExceptions(exList);
-      setRecommendations(recs);
-      setError("");
-      setLastRefreshedAt(new Date());
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not load Control Tower operational data.",
-      );
+      await fetchControlTower();
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -138,51 +147,72 @@ export default function ControlTowerPage() {
     }
   }
 
-  // Initial load + filter-driven reload + 45s fallback polling when SignalR is not Connected
+  // Initial full load on mount.
   useEffect(() => {
     let cancelled = false;
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    fetchControlTowerRef
+      .current()
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+        inFlightRef.current = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-    const runFetch = () => {
+  // Fallback 45s polling only when SignalR is not Connected (does not re-run initial fetch).
+  useEffect(() => {
+    if (connectionState === "Connected") return;
+    const timer = window.setInterval(() => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
-      fetchControlTower()
-        .then(({ ov, exList, recs }) => {
-          if (cancelled) return;
-          setOverview(ov);
+      fetchControlTowerRef
+        .current()
+        .finally(() => {
+          inFlightRef.current = false;
+        });
+    }, POLL_INTERVAL_MS);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [connectionState]);
+
+  // Refetch only exceptions when exception-only filters change.
+  useEffect(() => {
+    if (!filtersInitializedRef.current) {
+      filtersInitializedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    getControlTowerExceptions({
+      severity: severityFilter,
+      category: categoryFilter,
+      entityType: entityTypeFilter,
+    })
+      .then((exList) => {
+        if (!cancelled) {
           setExceptions(exList);
-          setRecommendations(recs);
-          setError("");
-          setLastRefreshedAt(new Date());
-        })
-        .catch((err) => {
-          if (cancelled) return;
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
           setError(
             err instanceof Error
               ? err.message
-              : "Could not load Control Tower operational data.",
+              : "Could not load filtered Control Tower exceptions.",
           );
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setLoading(false);
-            setRefreshing(false);
-          }
-          inFlightRef.current = false;
-        });
-    };
-
-    runFetch();
-    const timer =
-      connectionState !== "Connected"
-        ? window.setInterval(runFetch, POLL_INTERVAL_MS)
-        : null;
-
+        }
+      });
     return () => {
       cancelled = true;
-      inFlightRef.current = false;
-      if (timer !== null) window.clearInterval(timer);
     };
-  }, [fetchControlTower, connectionState]);
+  }, [severityFilter, categoryFilter, entityTypeFilter]);
 
   async function handleSelectException(item: ControlTowerException) {
     setSelectedException(item);

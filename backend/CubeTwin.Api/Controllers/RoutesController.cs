@@ -14,11 +14,16 @@ public class RoutesController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
     private readonly IAlertService _alerts;
+    private readonly IControlTowerNotificationService? _notifications;
 
-    public RoutesController(CubeTwinDbContext db, IAlertService alerts)
+    public RoutesController(
+        CubeTwinDbContext db,
+        IAlertService alerts,
+        IControlTowerNotificationService? notifications = null)
     {
         _db = db;
         _alerts = alerts;
+        _notifications = notifications;
     }
 
     // GET /api/routes
@@ -204,6 +209,19 @@ public class RoutesController : ControllerBase
             if (await RouteCodeExists(code, id))
                 return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
             throw;
+        }
+
+        if (_notifications is not null)
+        {
+            var eventType = nextStatus == RouteStatus.Cancelled ? "RouteCancelled" : "RouteUpdated";
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                eventType,
+                "Route",
+                route.Id,
+                nextStatus == RouteStatus.Cancelled
+                    ? $"Route {route.RouteCode} cancelled."
+                    : $"Route {route.RouteCode} updated (status: {route.Status}).",
+                DateTime.UtcNow));
         }
 
         return (await GetDetailResponse(id))!;
@@ -454,6 +472,19 @@ public class RoutesController : ControllerBase
                     $"Route '{route.RouteCode}' already has another stop with sequence number {request.SequenceNumber}.");
             }
             throw;
+        }
+
+        if (_notifications is not null)
+        {
+            var eventType = nextStatus == RouteStopStatus.Completed ? "RouteStopCompleted" : "RouteStopUpdated";
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                eventType,
+                "Route",
+                route.Id,
+                nextStatus == RouteStopStatus.Completed
+                    ? $"Stop {stop.StopName} completed on route {route.RouteCode} ({deliveredCount} parcel(s) delivered)."
+                    : $"Stop {stop.StopName} updated to {stop.Status} on route {route.RouteCode}.",
+                DateTime.UtcNow));
         }
 
         return (await GetStopResponse(stop.Id))!;
@@ -761,6 +792,16 @@ public class RoutesController : ControllerBase
         }
 
         await transaction.CommitAsync();
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelDeliveryException",
+                "Parcel",
+                assignment.Parcel.Id,
+                $"Delivery exception reported for parcel {assignment.Parcel.TrackingNumber} on route {route.RouteCode}.",
+                DateTime.UtcNow));
+        }
 
         if (alertResult.StatusCode == StatusCodes.Status201Created)
             return Created($"/api/alerts/{alertResult.Data!.Id}", alertResult.Data);

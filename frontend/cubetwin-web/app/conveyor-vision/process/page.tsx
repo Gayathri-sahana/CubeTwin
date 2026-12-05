@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -10,6 +10,7 @@ import {
   Cpu,
   Loader2,
   Play,
+  RefreshCw,
 } from "lucide-react";
 import ConveyorVisionNav from "@/components/conveyor-vision/ConveyorVisionNav";
 import DetectionOverlay from "@/components/conveyor-vision/DetectionOverlay";
@@ -20,6 +21,7 @@ import {
   getParcelImageUrl,
   processParcelImage,
 } from "@/lib/api/conveyor-vision";
+import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import type { ConveyorVisionParcel } from "@/lib/types/conveyor-vision";
 import { calculateVolumeM3, formatMetres } from "@/lib/utils/units";
 
@@ -31,40 +33,71 @@ function ProcessContent() {
   const [selectedId, setSelectedId] = useState<string>(idParam ?? "");
   const [parcel, setParcel] = useState<ConveyorVisionParcel | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState("");
   const [referenceType, setReferenceType] = useState("");
   const [referenceWidthM, setReferenceWidthM] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoading(true);
+  const loadDrafts = useCallback(async () => {
+    try {
+      const list = await getConveyorVisionParcels({ method: "IMAGE" });
+      setDrafts(list);
+      setLoadError("");
       setError("");
-      try {
-        const list = await getConveyorVisionParcels({ method: "IMAGE" });
-        if (cancelled) return;
-        setDrafts(list);
 
+      const targetId = idParam || list[0]?.id || "";
+      setSelectedId(targetId);
+      if (targetId) {
+        const detail = await getConveyorVisionParcel(targetId);
+        setParcel(detail);
+      } else {
+        setParcel(null);
+      }
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Could not load image drafts.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [idParam]);
+
+  function handleRetryLoad() {
+    setLoading(true);
+    setLoadError("");
+    void loadDrafts();
+  }
+
+  useEffect(() => {
+    let active = true;
+    getConveyorVisionParcels({ method: "IMAGE" })
+      .then(async (list) => {
+        if (!active) return;
+        setDrafts(list);
+        setLoadError("");
+        setError("");
         const targetId = idParam || list[0]?.id || "";
         setSelectedId(targetId);
         if (targetId) {
           const detail = await getConveyorVisionParcel(targetId);
-          if (!cancelled) setParcel(detail);
+          if (active) setParcel(detail);
+        } else {
+          setParcel(null);
         }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
+      })
+      .catch((err) => {
+        if (active) {
+          setLoadError(
             err instanceof Error ? err.message : "Could not load image drafts.",
           );
         }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    load();
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, [idParam]);
 
@@ -93,6 +126,10 @@ function ProcessContent() {
           Number(referenceWidthM) > 0 ? Number(referenceWidthM) : undefined,
       });
       setParcel(updated);
+      setDrafts((prev) =>
+        prev.map((d) => (d.id === updated.id ? updated : d)),
+      );
+      emitNotificationsUpdated();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Image processing failed.",
@@ -121,6 +158,25 @@ function ProcessContent() {
         <div className="flex min-h-48 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-500">
           <Loader2 className="h-5 w-5 animate-spin" />
           Loading uploaded image parcels...
+        </div>
+      ) : loadError ? (
+        <div
+          role="alert"
+          className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50 px-6 text-center"
+        >
+          <AlertCircle className="h-8 w-8 text-red-500" />
+          <p className="mt-2 text-sm font-medium text-red-900">
+            Could not load uploaded image parcels
+          </p>
+          <p className="mt-1 max-w-md text-xs text-red-700">{loadError}</p>
+          <button
+            type="button"
+            onClick={handleRetryLoad}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Retry
+          </button>
         </div>
       ) : drafts.length === 0 ? (
         <div className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">

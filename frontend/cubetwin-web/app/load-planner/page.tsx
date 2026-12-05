@@ -23,6 +23,7 @@ import {
 } from "@/lib/api/load-plans";
 import { getTrucks } from "@/lib/api/trucks";
 import { getLoadPlannerReadyParcels } from "@/lib/api/conveyor-vision";
+import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import type { LoadPlan, LoadPlanItem } from "@/lib/types/load-plan";
 import type { Parcel } from "@/lib/types/parcel";
 import type { Truck } from "@/lib/types/truck";
@@ -198,6 +199,7 @@ export default function LoadPlannerPage() {
       const confirmed = await confirmLoadPlan(activePlan.id);
       setActivePlan(confirmed);
       await refreshData(true);
+      emitNotificationsUpdated();
       setSuccess(
         `Loading plan ${confirmed.planCode} confirmed. Placed parcels are now assigned to ${confirmed.truckCode} with status Loading.`,
       );

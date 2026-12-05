@@ -34,6 +34,7 @@ import {
   resolveAlert,
   startAlert,
 } from "@/lib/api/alerts";
+import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import {
   alertActionLabels,
   alertStatusLabels,
@@ -192,6 +193,7 @@ export default function AlertDetailsPage() {
       await reassignAlert(alert.id, input);
       setActiveModal(null);
       await loadAlertData();
+      emitNotificationsUpdated();
       showSuccess(
         `Alert ${alert.alertCode} reassigned to ${userRoleLabels[input.assignedToRole]}.`,
       );
@@ -199,6 +201,7 @@ export default function AlertDetailsPage() {
       await assignAlert(alert.id, input);
       setActiveModal(null);
       await loadAlertData();
+      emitNotificationsUpdated();
       showSuccess(
         `Alert ${alert.alertCode} assigned to ${userRoleLabels[input.assignedToRole]}.`,
       );
@@ -211,6 +214,7 @@ export default function AlertDetailsPage() {
     await escalateAlert(alert.id, input);
     setActiveModal(null);
     await loadAlertData();
+    emitNotificationsUpdated();
     showSuccess(`Alert ${alert.alertCode} escalated.`);
   }
 
@@ -220,6 +224,7 @@ export default function AlertDetailsPage() {
     await resolveAlert(alert.id, input);
     setActiveModal(null);
     await loadAlertData();
+    emitNotificationsUpdated();
     showSuccess(`Alert ${alert.alertCode} resolved.`);
   }
 
@@ -229,6 +234,7 @@ export default function AlertDetailsPage() {
     await dismissAlert(alert.id, input);
     setActiveModal(null);
     await loadAlertData();
+    emitNotificationsUpdated();
     showSuccess(`Alert ${alert.alertCode} dismissed.`);
   }
 
