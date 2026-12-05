@@ -250,11 +250,23 @@ export default function ParcelForm({
                     {assignedTruckCode} (Current assignment)
                   </option>
                 )}
-                {trucks.map((t) => (
-                  <option key={t.id} value={t.truckCode}>
-                    {formatTruckOption(t)}
-                  </option>
-                ))}
+                {trucks.map((t) => {
+                  const isMaintenanceLocked =
+                    t.status === "Maintenance" &&
+                    t.truckCode !== assignedTruckCode;
+                  return (
+                    <option
+                      key={t.id}
+                      value={t.truckCode}
+                      disabled={isMaintenanceLocked}
+                    >
+                      {formatTruckOption(t)}
+                      {t.status === "Maintenance"
+                        ? " — Unavailable (Maintenance)"
+                        : ""}
+                    </option>
+                  );
+                })}
               </select>
             </Field>
             {trucksLoading ? (
@@ -278,9 +290,16 @@ export default function ParcelForm({
                 No trucks available yet. Add a truck in Truck Management to assign parcels.
               </p>
             ) : selectedTruck ? (
-              <p className="mt-1.5 text-xs text-slate-500">
-                {selectedTruck.truckType} · Status: {truckStatusLabels[selectedTruck.status]} · Remaining capacity: {selectedTruck.remainingWeight.toLocaleString()} kg (of {selectedTruck.maxWeightCapacityKg.toLocaleString()} kg max)
-              </p>
+              <div className="mt-1.5 space-y-1 text-xs">
+                <p className="text-slate-500">
+                  {selectedTruck.truckType} · Status: {truckStatusLabels[selectedTruck.status]} · Remaining capacity: {selectedTruck.remainingWeight.toLocaleString()} kg (of {selectedTruck.maxWeightCapacityKg.toLocaleString()} kg max)
+                </p>
+                {selectedTruck.status === "Maintenance" && status !== "Delivered" && (
+                  <p className="font-medium text-amber-700">
+                    This truck is in Maintenance and cannot be assigned active parcels. Choose an Available truck or leave unassigned.
+                  </p>
+                )}
+              </div>
             ) : null}
           </div>
         </div>

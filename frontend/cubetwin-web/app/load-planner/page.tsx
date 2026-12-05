@@ -70,9 +70,7 @@ export default function LoadPlannerPage() {
 
     if (!preserveSelection || !selectedTruckId) {
       const firstAvailable =
-        truckList.find((t) => t.status !== "Maintenance")?.id ??
-        truckList[0]?.id ??
-        "";
+        truckList.find((t) => t.status !== "Maintenance")?.id ?? "";
       setSelectedTruckId(firstAvailable);
     }
 
@@ -102,9 +100,7 @@ export default function LoadPlannerPage() {
           const truckList = trucksRes.value;
           setTrucks(truckList);
           const firstAvailable =
-            truckList.find((t) => t.status !== "Maintenance")?.id ??
-            truckList[0]?.id ??
-            "";
+            truckList.find((t) => t.status !== "Maintenance")?.id ?? "";
           setSelectedTruckId(firstAvailable);
         } else {
           errors.push(
@@ -150,15 +146,51 @@ export default function LoadPlannerPage() {
     };
   }, []);
 
+  const selectedTruck =
+    trucks.find((t) => t.id === selectedTruckId) ?? null;
+  const selectedTruckCode = selectedTruck?.truckCode.toUpperCase() ?? null;
+  const isTruckSelectable =
+    selectedTruck !== null && selectedTruck.status !== "Maintenance";
+
+  function isParcelSelectableForTruck(p: Parcel, truckCode: string | null) {
+    if (p.truckId === null) return true;
+    return truckCode !== null && p.truckId.toUpperCase() === truckCode;
+  }
+
+  const selectableSelectedParcelIds = selectedParcelIds.filter((id) => {
+    const parcel = eligibleParcels.find((p) => p.id === id);
+    return parcel ? isParcelSelectableForTruck(parcel, selectedTruckCode) : false;
+  });
+
+  function handleSelectTruck(nextTruckId: string) {
+    setSelectedTruckId(nextTruckId);
+    const nextTruck = trucks.find((t) => t.id === nextTruckId) ?? null;
+    const nextTruckCode = nextTruck?.truckCode.toUpperCase() ?? null;
+    setSelectedParcelIds((prev) =>
+      prev.filter((id) => {
+        const parcel = eligibleParcels.find((p) => p.id === id);
+        return parcel ? isParcelSelectableForTruck(parcel, nextTruckCode) : false;
+      }),
+    );
+  }
+
   function toggleParcel(id: string) {
+    const parcel = eligibleParcels.find((p) => p.id === id);
+    if (!parcel || !isParcelSelectableForTruck(parcel, selectedTruckCode)) {
+      return;
+    }
     setSelectedParcelIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
   }
 
   async function handleGenerate(saveAsDraft: boolean) {
-    if (!selectedTruckId || working) return;
-    if (selectedParcelIds.length === 0) {
+    if (!selectedTruckId || !isTruckSelectable || working) return;
+    const validParcelIds = selectedParcelIds.filter((id) => {
+      const parcel = eligibleParcels.find((p) => p.id === id);
+      return parcel ? isParcelSelectableForTruck(parcel, selectedTruckCode) : false;
+    });
+    if (validParcelIds.length === 0) {
       setError("Select at least one eligible parcel to generate a loading plan.");
       return;
     }
@@ -170,7 +202,7 @@ export default function LoadPlannerPage() {
     try {
       const plan = await generateLoadPlan({
         truckId: selectedTruckId,
-        parcelIds: selectedParcelIds,
+        parcelIds: validParcelIds,
         includeAllEligible: false,
         saveAsDraft,
       });
@@ -258,7 +290,7 @@ export default function LoadPlannerPage() {
             3D Volumetric Load Planner
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Generate deterministic 3D cargo bay placements in millimetres, inspect loading order, and confirm truck assignments.
+            Generate deterministic 3D cargo bay placements in metres, inspect loading order, and confirm truck assignments.
           </p>
         </div>
       </section>
@@ -282,22 +314,41 @@ export default function LoadPlannerPage() {
                 </span>
                 <select
                   value={selectedTruckId}
-                  onChange={(e) => setSelectedTruckId(e.target.value)}
+                  onChange={(e) => handleSelectTruck(e.target.value)}
                   disabled={trucks.length === 0 || working}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
                 >
                   {trucks.length === 0 ? (
                     <option value="">No trucks available</option>
                   ) : (
-                    trucks.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.truckCode} ({t.truckType}) ·{" "}
-                        {t.lengthM}×{t.widthM}×{t.heightM}m · {t.remainingWeight}kg free
-                      </option>
-                    ))
+                    <>
+                      {!selectedTruckId && (
+                        <option value="">No operational truck available</option>
+                      )}
+                      {trucks.map((t) => {
+                        const inMaintenance = t.status === "Maintenance";
+                        return (
+                          <option
+                            key={t.id}
+                            value={t.id}
+                            disabled={inMaintenance}
+                          >
+                            {t.truckCode} ({t.truckType}) ·{" "}
+                            {t.lengthM}×{t.widthM}×{t.heightM}m ·{" "}
+                            {t.remainingWeight}kg free
+                            {inMaintenance ? " · Unavailable (Maintenance)" : ""}
+                          </option>
+                        );
+                      })}
+                    </>
                   )}
                 </select>
               </label>
+              {trucks.length > 0 && !isTruckSelectable && (
+                <p className="mt-1.5 text-xs font-medium text-amber-700">
+                  All trucks are currently in Maintenance and unavailable for load planning.
+                </p>
+              )}
 
               {savedPlans.length > 0 && (
                 <label className="mt-4 block">
@@ -325,7 +376,7 @@ export default function LoadPlannerPage() {
                 <button
                   type="button"
                   onClick={() => handleGenerate(false)}
-                  disabled={!selectedTruckId || working}
+                  disabled={!isTruckSelectable || working}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                 >
                   {working ? (
@@ -338,7 +389,7 @@ export default function LoadPlannerPage() {
                 <button
                   type="button"
                   onClick={() => handleGenerate(true)}
-                  disabled={!selectedTruckId || working}
+                  disabled={!isTruckSelectable || working}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
                 >
                   <Save className="h-3.5 w-3.5" />
@@ -373,7 +424,7 @@ export default function LoadPlannerPage() {
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900">
-                  2. Eligible Parcels ({selectedParcelIds.length} selected of{" "}
+                  2. Eligible Parcels ({selectableSelectedParcelIds.length} selected of{" "}
                   {eligibleParcels.length})
                 </h2>
                 <div className="flex gap-2">
@@ -424,20 +475,35 @@ export default function LoadPlannerPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {eligibleParcels.map((p) => {
-                        const checked = selectedParcelIds.includes(p.id);
+                        const selectable = isParcelSelectableForTruck(
+                          p,
+                          selectedTruckCode,
+                        );
+                        const checked =
+                          selectable && selectedParcelIds.includes(p.id);
                         return (
                           <tr
                             key={p.id}
-                            onClick={() => toggleParcel(p.id)}
-                            className="cursor-pointer hover:bg-slate-50"
+                            onClick={() => selectable && toggleParcel(p.id)}
+                            className={
+                              selectable
+                                ? "cursor-pointer hover:bg-slate-50"
+                                : "cursor-not-allowed bg-slate-50/70 opacity-60"
+                            }
+                            title={
+                              selectable
+                                ? undefined
+                                : `Assigned to ${p.truckId}; select ${p.truckId} to include this parcel.`
+                            }
                           >
                             <td className="px-3 py-2">
                               <input
                                 type="checkbox"
                                 checked={checked}
+                                disabled={!selectable}
                                 onChange={() => toggleParcel(p.id)}
                                 onClick={(e) => e.stopPropagation()}
-                                className="h-3.5 w-3.5 rounded border-slate-300"
+                                className="h-3.5 w-3.5 rounded border-slate-300 disabled:cursor-not-allowed"
                               />
                             </td>
                             <td className="px-3 py-2 font-medium text-slate-900">
@@ -458,7 +524,11 @@ export default function LoadPlannerPage() {
                               {p.deliverySequence}
                             </td>
                             <td className="px-3 py-2 text-slate-500">
-                              {p.truckId ?? "Unassigned"}
+                              {p.truckId
+                                ? selectable
+                                  ? p.truckId
+                                  : `${p.truckId} (other truck)`
+                                : "Unassigned"}
                             </td>
                           </tr>
                         );

@@ -158,7 +158,7 @@ export default function ParcelsPage() {
             Parcel Management
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            View, search, and manage simulated parcel records.
+            View, search, and manage parcel records.
           </p>
         </div>
         <button

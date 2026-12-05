@@ -177,7 +177,7 @@ export default function TrucksPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Truck Management</h1>
           <p className="mt-1 text-sm text-slate-500">
-            View and manage simulated trucks, capacity, and assigned load.
+            View and manage fleet trucks, capacity, and assigned load.
           </p>
         </div>
         <button

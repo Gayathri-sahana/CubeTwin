@@ -724,17 +724,43 @@ export default function AlertDetailsPage() {
                 ) : (
                   <ul className="space-y-3 text-sm">
                     {alert.parcelTrackingNumber && (
-                      <li className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
-                        <span className="inline-flex items-center gap-2 text-slate-600">
-                          <Package className="h-4 w-4 text-blue-600" />
-                          Parcel
-                        </span>
-                        <Link
-                          href="/parcels"
-                          className="font-medium text-blue-600 hover:underline"
-                        >
-                          {alert.parcelTrackingNumber}
-                        </Link>
+                      <li className="flex flex-col gap-1.5 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-slate-600">
+                            <Package className="h-4 w-4 text-blue-600" />
+                            Parcel
+                          </span>
+                          <Link
+                            href="/parcels"
+                            className="font-medium text-blue-600 hover:underline"
+                          >
+                            {alert.parcelTrackingNumber}
+                          </Link>
+                        </div>
+                        {alert.parcelId &&
+                          alert.alertType ===
+                            "ParcelDimensionVerificationRequired" && (
+                            <div className="flex justify-end">
+                              <Link
+                                href={`/conveyor-vision/verify?id=${alert.parcelId}`}
+                                className="text-xs font-medium text-indigo-600 hover:underline"
+                              >
+                                Verify in Conveyor Vision →
+                              </Link>
+                            </div>
+                          )}
+                        {alert.parcelId &&
+                          alert.alertType ===
+                            "ParcelDimensionDetectionFailed" && (
+                            <div className="flex justify-end">
+                              <Link
+                                href={`/conveyor-vision/process?id=${alert.parcelId}`}
+                                className="text-xs font-medium text-indigo-600 hover:underline"
+                              >
+                                Re-process in Conveyor Vision →
+                              </Link>
+                            </div>
+                          )}
                       </li>
                     )}
                     {alert.truckCode && (

@@ -226,8 +226,8 @@ export default function RoutesPage() {
             Fleet & Routes
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Plan simulated delivery routes, manage ordered stops, and assign
-            parcels to trucks.
+            Plan delivery routes, manage ordered stops, and assign parcels to
+            trucks.
           </p>
         </div>
         <div className="flex items-center gap-2">

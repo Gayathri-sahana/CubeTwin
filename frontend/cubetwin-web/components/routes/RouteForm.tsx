@@ -222,14 +222,23 @@ export default function RouteForm({ route, onSave, onCancel }: RouteFormProps) {
                     {route.truck.truckCode} ({route.truck.registrationNumber}) — Current
                   </option>
                 )}
-                {trucks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.truckCode} ({t.registrationNumber}) —{" "}
-                    {truckStatusLabels[t.status]} ·{" "}
-                    {t.maxWeightCapacityKg.toLocaleString()} kg max
-                    {route?.truckId === t.id ? " · Current" : ""}
-                  </option>
-                ))}
+                {trucks.map((t) => {
+                  const isMaintenanceLocked =
+                    t.status === "Maintenance" && route?.truckId !== t.id;
+                  return (
+                    <option
+                      key={t.id}
+                      value={t.id}
+                      disabled={isMaintenanceLocked}
+                    >
+                      {t.truckCode} ({t.registrationNumber}) —{" "}
+                      {truckStatusLabels[t.status]} ·{" "}
+                      {t.maxWeightCapacityKg.toLocaleString()} kg max
+                      {t.status === "Maintenance" ? " · Unavailable" : ""}
+                      {route?.truckId === t.id ? " · Current" : ""}
+                    </option>
+                  );
+                })}
               </select>
             </Field>
 
