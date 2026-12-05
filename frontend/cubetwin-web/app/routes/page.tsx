@@ -481,23 +481,23 @@ export default function RoutesPage() {
         )}
       </section>
 
-      {formOpen && (
-        <RouteForm
-          key={editingRoute?.id ?? "new-route"}
-          route={editingRoute}
-          onSave={saveRoute}
-          onCancel={closeForm}
-        />
-      )}
-
       {viewingRouteId && (
         <RouteDetails
-          key={viewingRouteId}
+          key={`route-details-${viewingRouteId}`}
           routeId={viewingRouteId}
           refreshKey={detailRefreshKey}
           onClose={() => setViewingRouteId(null)}
           onEditRoute={openEditForm}
           onRouteChanged={loadRoutes}
+        />
+      )}
+
+      {formOpen && (
+        <RouteForm
+          key={`route-form-${editingRoute?.id ?? "new"}`}
+          route={editingRoute}
+          onSave={saveRoute}
+          onCancel={closeForm}
         />
       )}
 
