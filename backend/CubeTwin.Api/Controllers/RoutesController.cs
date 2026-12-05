@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Services;
 using RouteEntity = CubeTwin.Api.Models.Route;
 
 namespace CubeTwin.Api.Controllers;
@@ -12,10 +13,12 @@ namespace CubeTwin.Api.Controllers;
 public class RoutesController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IAlertService _alerts;
 
-    public RoutesController(CubeTwinDbContext db)
+    public RoutesController(CubeTwinDbContext db, IAlertService alerts)
     {
         _db = db;
+        _alerts = alerts;
     }
 
     // GET /api/routes
@@ -160,6 +163,13 @@ public class RoutesController : ControllerBase
         var (truckError, _) = await ValidateTruckForRoute(truckId, nextStatus, id, currentRouteWeight);
         if (truckError is not null) return truckError;
 
+        var cancelledAfterDispatch =
+            route.Status == RouteStatus.InProgress && nextStatus == RouteStatus.Cancelled;
+
+        await using var transaction = cancelledAfterDispatch
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
         route.RouteCode = code;
         route.RouteName = request.RouteName.Trim();
         route.TruckId = truckId;
@@ -169,9 +179,28 @@ public class RoutesController : ControllerBase
         try
         {
             await _db.SaveChangesAsync();
+            if (cancelledAfterDispatch)
+            {
+                await _alerts.CreateAlertAsync(new CreateAlertRequest
+                {
+                    Category = AlertCategory.Route,
+                    AlertType = AlertType.RouteCancelledAfterDispatch,
+                    Severity = AlertSeverity.High,
+                    Title = $"Route {route.RouteCode} cancelled after dispatch",
+                    Message = $"In-progress route '{route.RouteCode}' ({route.RouteName}) was cancelled after dispatch.",
+                    DedupeKey = $"RouteCancelledAfterDispatch:{route.Id:D}",
+                    RouteId = route.Id,
+                    TruckId = route.TruckId
+                });
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+
             if (await RouteCodeExists(code, id))
                 return ConflictProblem("Duplicate route code", $"A route with code '{code}' already exists.");
             throw;
@@ -327,6 +356,11 @@ public class RoutesController : ControllerBase
             }
         }
 
+        var skippedOnActiveRoute =
+            route.Status == RouteStatus.InProgress &&
+            stop.Status != RouteStopStatus.Skipped &&
+            nextStatus == RouteStopStatus.Skipped;
+
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
         stop.StopName = request.StopName.Trim();
@@ -377,6 +411,21 @@ public class RoutesController : ControllerBase
         try
         {
             await _db.SaveChangesAsync();
+            if (skippedOnActiveRoute)
+            {
+                await _alerts.CreateAlertAsync(new CreateAlertRequest
+                {
+                    Category = AlertCategory.Route,
+                    AlertType = AlertType.RouteStopSkipped,
+                    Severity = AlertSeverity.Medium,
+                    Title = $"Stop #{stop.SequenceNumber} ({stop.StopName}) skipped on route {route.RouteCode}",
+                    Message = $"Stop '{stop.StopName}' (destination: {stop.Destination}) on active route '{route.RouteCode}' was marked Skipped.",
+                    DedupeKey = $"RouteStopSkipped:{route.Id:D}:{stop.Id:D}",
+                    RouteId = route.Id,
+                    RouteStopId = stop.Id,
+                    TruckId = route.TruckId
+                });
+            }
             await transaction.CommitAsync();
         }
         catch (DbUpdateException)
@@ -602,6 +651,100 @@ public class RoutesController : ControllerBase
         route.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync();
         return NoContent();
+    }
+
+    // POST /api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}/delivery-exception
+    // Driver-reported unsuccessful delivery workflow: marks the parcel as Exception
+    // and raises a deduplicated ParcelDeliveryException alert atomically.
+    [HttpPost("{routeId:guid}/stops/{stopId:guid}/parcels/{parcelId:guid}/delivery-exception")]
+    public async Task<ActionResult<AlertDetailResponse>> ReportDeliveryException(
+        Guid routeId, Guid stopId, Guid parcelId, ReportDeliveryExceptionRequest request)
+    {
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            ModelState.AddModelError(nameof(request.Reason),
+                "Reason is required when reporting a delivery exception.");
+            return ValidationProblem(ModelState);
+        }
+
+        var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
+        if (route is null) return NotFound(RouteNotFoundProblem(routeId));
+
+        if (!IsActiveRouteStatus(route.Status))
+        {
+            return ConflictProblem("Route is closed",
+                $"Cannot report a delivery exception on route '{route.RouteCode}' because its status is {route.Status}.");
+        }
+
+        var stop = await _db.RouteStops.FirstOrDefaultAsync(s => s.Id == stopId && s.RouteId == routeId);
+        if (stop is null) return NotFound(StopNotFoundProblem(routeId, stopId));
+
+        if (stop.Status == RouteStopStatus.Completed || stop.Status == RouteStopStatus.Skipped)
+        {
+            return ConflictProblem("Stop is closed",
+                $"Cannot report a delivery exception on stop '{stop.StopName}' because its status is {stop.Status}.");
+        }
+
+        var assignment = await _db.RouteStopParcels
+            .Include(sp => sp.Parcel)
+            .FirstOrDefaultAsync(sp => sp.RouteStopId == stopId && sp.ParcelId == parcelId);
+        if (assignment is null)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Status = StatusCodes.Status404NotFound,
+                Title = "Parcel assignment not found",
+                Detail = $"Parcel '{parcelId}' is not assigned to stop '{stopId}' on route '{routeId}'."
+            });
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        assignment.Parcel.Status = ParcelStatus.Exception;
+        if (route.Status == RouteStatus.Planned)
+        {
+            route.Status = RouteStatus.InProgress;
+        }
+        route.UpdatedAt = DateTimeOffset.UtcNow;
+
+        await _db.SaveChangesAsync();
+
+        var alertResult = await _alerts.CreateAlertAsync(new CreateAlertRequest
+        {
+            Category = AlertCategory.Parcel,
+            AlertType = AlertType.ParcelDeliveryException,
+            Severity = AlertSeverity.High,
+            Title = $"Delivery exception for parcel {assignment.Parcel.TrackingNumber}",
+            Message = reason,
+            DedupeKey = $"ParcelDeliveryException:{route.Id:D}:{stop.Id:D}:{assignment.Parcel.Id:D}",
+            ParcelId = assignment.Parcel.Id,
+            TruckId = route.TruckId,
+            RouteId = route.Id,
+            RouteStopId = stop.Id,
+            ActorRole = UserRole.DeliveryDriver,
+            ActorDisplayName = string.IsNullOrWhiteSpace(request.ActorDisplayName)
+                ? null
+                : request.ActorDisplayName.Trim()
+        });
+
+        if (!alertResult.Succeeded)
+        {
+            await transaction.RollbackAsync();
+            return StatusCode(alertResult.StatusCode, new ProblemDetails
+            {
+                Status = alertResult.StatusCode,
+                Title = alertResult.ErrorTitle ?? "Could not create delivery exception alert",
+                Detail = alertResult.ErrorDetail
+            });
+        }
+
+        await transaction.CommitAsync();
+
+        if (alertResult.StatusCode == StatusCodes.Status201Created)
+            return Created($"/api/alerts/{alertResult.Data!.Id}", alertResult.Data);
+
+        return Ok(alertResult.Data);
     }
 
     // POST /api/routes/reconcile

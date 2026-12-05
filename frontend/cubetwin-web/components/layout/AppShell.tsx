@@ -12,7 +12,15 @@ export default function AppShell({ children }: { children: ReactNode }) {
     ? { title: "Parcel Management", subtitle: "Simulated Parcel Records" }
     : pathname.startsWith("/trucks")
       ? { title: "Truck Management", subtitle: "Simulated Fleet Records" }
-      : { title: "Overview Dashboard", subtitle: "Smart Hub Logistics Operations" };
+      : pathname.startsWith("/alerts/manage")
+        ? { title: "Alert Management", subtitle: "Search, Filter & Manage Alerts" }
+        : pathname.startsWith("/alerts/")
+          ? { title: "Alert Details", subtitle: "Lifecycle Actions & Activity History" }
+          : pathname.startsWith("/alerts")
+            ? { title: "Alerts & Operations", subtitle: "Simulated Operational Alerts" }
+            : pathname.startsWith("/notifications")
+              ? { title: "Notifications Centre", subtitle: "In-App Operational Notifications" }
+              : { title: "Overview Dashboard", subtitle: "Smart Hub Logistics Operations" };
 
   return (
     <div className="min-h-screen bg-slate-50">

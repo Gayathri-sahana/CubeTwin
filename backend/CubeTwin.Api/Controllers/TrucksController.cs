@@ -4,6 +4,7 @@ using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Services;
 
 namespace CubeTwin.Api.Controllers;
 
@@ -12,10 +13,12 @@ namespace CubeTwin.Api.Controllers;
 public class TrucksController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IAlertService _alerts;
 
-    public TrucksController(CubeTwinDbContext db)
+    public TrucksController(CubeTwinDbContext db, IAlertService alerts)
     {
         _db = db;
+        _alerts = alerts;
     }
 
     // GET /api/trucks
@@ -139,13 +142,27 @@ public class TrucksController : ControllerBase
             }
         }
 
+        var capacityChanged = request.MaxWeightCapacity != truck.MaxWeightCapacity;
+        await using var transaction = capacityChanged
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
         CopyValues(request, truck);
         try
         {
             await _db.SaveChangesAsync();
+            if (capacityChanged)
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(truck.TruckCode);
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+
             var raced = await FindDuplicate(code, registration, id);
             if (raced is not null) return raced;
             throw;

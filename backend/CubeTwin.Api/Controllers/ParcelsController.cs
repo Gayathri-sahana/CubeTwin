@@ -4,6 +4,7 @@ using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Services;
 
 namespace CubeTwin.Api.Controllers;
 
@@ -12,10 +13,12 @@ namespace CubeTwin.Api.Controllers;
 public class ParcelsController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IAlertService _alerts;
 
-    public ParcelsController(CubeTwinDbContext db)
+    public ParcelsController(CubeTwinDbContext db, IAlertService alerts)
     {
         _db = db;
+        _alerts = alerts;
     }
 
     // GET /api/parcels
@@ -58,16 +61,38 @@ public class ParcelsController : ControllerBase
         CopyValues(request, parcel);
         parcel.TruckId = truckCode;
 
+        var needsIncompleteAlert = IsMissingOperationalTruckAssignment(parcel);
+        var needsCapacitySync = !string.IsNullOrWhiteSpace(truckCode);
+        await using var transaction = (needsIncompleteAlert || needsCapacitySync)
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
         _db.Parcels.Add(parcel);
         try
         {
             await _db.SaveChangesAsync();
+            if (needsIncompleteAlert)
+            {
+                await RaiseIncompleteParcelAlertAsync(parcel);
+            }
+            if (needsCapacitySync)
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(truckCode!);
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+
             // Another request may have saved the same tracking number at the same time.
             if (await TrackingNumberExists(trackingNumber, null))
                 return DuplicateTrackingNumber(trackingNumber);
+
+            await TryRaiseTechnicalProcessingFailureAsync(null, trackingNumber,
+                $"Unexpected database error while creating parcel '{trackingNumber}'.");
             throw;
         }
 
@@ -170,16 +195,45 @@ public class ParcelsController : ControllerBase
             }
         }
 
+        var previousTruckCode = parcel.TruckId;
         CopyValues(request, parcel);
         parcel.TruckId = truckCode;
+
+        var needsIncompleteAlert = IsMissingOperationalTruckAssignment(parcel);
+        var needsCapacitySync = !string.IsNullOrWhiteSpace(truckCode) || !string.IsNullOrWhiteSpace(previousTruckCode);
+        await using var transaction = (needsIncompleteAlert || needsCapacitySync)
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
         try
         {
             await _db.SaveChangesAsync();
+            if (needsIncompleteAlert)
+            {
+                await RaiseIncompleteParcelAlertAsync(parcel);
+            }
+            if (!string.IsNullOrWhiteSpace(truckCode))
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(truckCode);
+            }
+            if (!string.IsNullOrWhiteSpace(previousTruckCode) &&
+                !string.Equals(previousTruckCode, truckCode, StringComparison.OrdinalIgnoreCase))
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode);
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+
             if (await TrackingNumberExists(trackingNumber, id))
                 return DuplicateTrackingNumber(trackingNumber);
+
+            await TryRaiseTechnicalProcessingFailureAsync(parcel.Id, trackingNumber,
+                $"Unexpected database error while updating parcel '{trackingNumber}'.");
             throw;
         }
 
@@ -204,13 +258,28 @@ public class ParcelsController : ControllerBase
             });
         }
 
+        var previousTruckCode = parcel.TruckId;
+        var needsCapacitySync = !string.IsNullOrWhiteSpace(previousTruckCode);
+        await using var transaction = needsCapacitySync
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
         _db.Parcels.Remove(parcel);
         try
         {
             await _db.SaveChangesAsync();
+            if (needsCapacitySync)
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode!);
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
         {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+
             return Conflict(new ProblemDetails
             {
                 Status = StatusCodes.Status409Conflict,
@@ -306,4 +375,34 @@ public class ParcelsController : ControllerBase
         Title = "Parcel not found",
         Detail = $"No parcel exists with id '{id}'."
     };
+
+    // Operational stage check: Loading/Loaded requires a truck assignment.
+    private static bool IsMissingOperationalTruckAssignment(Parcel parcel) =>
+        (parcel.Status == ParcelStatus.Loading || parcel.Status == ParcelStatus.Loaded) &&
+        string.IsNullOrWhiteSpace(parcel.TruckId);
+
+    private Task RaiseIncompleteParcelAlertAsync(Parcel parcel) =>
+        _alerts.CreateAlertAsync(new CreateAlertRequest
+        {
+            Category = AlertCategory.Parcel,
+            AlertType = AlertType.IncompleteParcelInformation,
+            Severity = AlertSeverity.Medium,
+            Title = $"Incomplete operational info for parcel {parcel.TrackingNumber}",
+            Message = $"Parcel '{parcel.TrackingNumber}' entered {parcel.Status} stage without an assigned truck.",
+            DedupeKey = $"IncompleteParcelInformation:{parcel.Id:D}",
+            ParcelId = parcel.Id
+        });
+
+    private async Task TryRaiseTechnicalProcessingFailureAsync(Guid? parcelId, string trackingNumber, string reason)
+    {
+        try
+        {
+            _db.ChangeTracker.Clear();
+            await _alerts.RaiseParcelProcessingFailedAsync(parcelId, trackingNumber, reason, isTechnicalFailure: true);
+        }
+        catch
+        {
+            // Never mask the original technical exception if alert persistence also fails.
+        }
+    }
 }

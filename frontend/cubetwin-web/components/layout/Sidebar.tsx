@@ -29,9 +29,8 @@ const navItems: NavItem[] = [
   { label: "Truck Management", icon: Truck, href: "/trucks" },
   { label: "Conveyor Vision", icon: Camera },
   { label: "3D Load Planner", icon: Boxes },
-  { label: "3D Digital Twin", icon: Box },
   { label: "Fleet & Routes", icon: Route, href: "/routes" },
-  { label: "Alerts & Operations", icon: AlertTriangle },
+  { label: "Alerts & Operations", icon: AlertTriangle, href: "/alerts" },
   { label: "AI Control Tower", icon: Bot },
   { label: "Reports & Analytics", icon: BarChart3 },
 ];
@@ -85,40 +84,47 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="space-y-1">
-            {navItems.map(({ label, icon: Icon, href }) => (
-              <li key={label}>
-                {href ? (
-                  <Link
-                    href={href}
-                    onClick={onClose}
-                    aria-current={pathname === href ? "page" : undefined}
-                    className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
-                      pathname === href
-                        ? "bg-slate-800 text-white"
-                        : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
-                    }`}
-                  >
-                    <Icon
-                      className={`h-5 w-5 ${pathname === href ? "text-blue-400" : ""}`}
-                    />
-                    {label}
-                  </Link>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    aria-disabled="true"
-                    className="flex w-full cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-500"
-                  >
-                    <Icon className="h-5 w-5 shrink-0" />
-                    <span className="flex-1">{label}</span>
-                    <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-medium text-slate-400">
-                      Coming Soon
-                    </span>
-                  </button>
-                )}
-              </li>
-            ))}
+            {navItems.map(({ label, icon: Icon, href }) => {
+              const isActive =
+                href !== undefined &&
+                (href === "/"
+                  ? pathname === "/"
+                  : pathname === href || pathname.startsWith(`${href}/`));
+              return (
+                <li key={label}>
+                  {href ? (
+                    <Link
+                      href={href}
+                      onClick={onClose}
+                      aria-current={isActive ? "page" : undefined}
+                      className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
+                        isActive
+                          ? "bg-slate-800 text-white"
+                          : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
+                      }`}
+                    >
+                      <Icon
+                        className={`h-5 w-5 ${isActive ? "text-blue-400" : ""}`}
+                      />
+                      {label}
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-disabled="true"
+                      className="flex w-full cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-500"
+                    >
+                      <Icon className="h-5 w-5 shrink-0" />
+                      <span className="flex-1">{label}</span>
+                      <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                        Coming Soon
+                      </span>
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </nav>
       </aside>

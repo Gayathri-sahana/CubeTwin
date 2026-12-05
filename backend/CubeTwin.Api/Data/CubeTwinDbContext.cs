@@ -14,6 +14,10 @@ public class CubeTwinDbContext : DbContext
     public DbSet<Models.Route> Routes => Set<Models.Route>();
     public DbSet<RouteStop> RouteStops => Set<RouteStop>();
     public DbSet<RouteStopParcel> RouteStopParcels => Set<RouteStopParcel>();
+    public DbSet<Alert> Alerts => Set<Alert>();
+    public DbSet<AlertRoleRecipient> AlertRoleRecipients => Set<AlertRoleRecipient>();
+    public DbSet<AlertActivityHistory> AlertActivityHistory => Set<AlertActivityHistory>();
+    public DbSet<AlertNotification> AlertNotifications => Set<AlertNotification>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -129,6 +133,122 @@ public class CubeTwinDbContext : DbContext
             entity.HasOne(sp => sp.Parcel)
                 .WithMany()
                 .HasForeignKey(sp => sp.ParcelId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Alert>(entity =>
+        {
+            entity.ToTable("alerts");
+            entity.HasKey(a => a.Id);
+
+            entity.Property(a => a.AlertCode).IsRequired().HasMaxLength(30);
+            entity.HasIndex(a => a.AlertCode).IsUnique();
+
+            entity.Property(a => a.Category).HasConversion<string>().HasMaxLength(20);
+            entity.Property(a => a.AlertType).HasConversion<string>().HasMaxLength(60);
+            entity.Property(a => a.Severity).HasConversion<string>().HasMaxLength(20);
+            entity.Property(a => a.Status).HasConversion<string>().HasMaxLength(20);
+
+            entity.Property(a => a.Title).IsRequired().HasMaxLength(150);
+            entity.Property(a => a.Message).IsRequired().HasMaxLength(1000);
+            entity.Property(a => a.DedupeKey).HasMaxLength(200);
+
+            // Prevent duplicate active alerts for the same issue; Resolved/Dismissed alerts do not block new ones.
+            entity.HasIndex(a => a.DedupeKey)
+                .IsUnique()
+                .HasDatabaseName("IX_alerts_DedupeKey_Active")
+                .HasFilter("\"DedupeKey\" IS NOT NULL AND \"Status\" IN ('New', 'Acknowledged', 'Assigned', 'InProgress')");
+
+            entity.HasIndex(a => new { a.Status, a.Severity, a.CreatedAt });
+            entity.HasIndex(a => a.Category);
+
+            entity.Property(a => a.ParcelTrackingNumberSnapshot).HasMaxLength(50);
+            entity.Property(a => a.TruckCodeSnapshot).HasMaxLength(20);
+            entity.Property(a => a.RouteCodeSnapshot).HasMaxLength(20);
+            entity.Property(a => a.RouteStopNameSnapshot).HasMaxLength(100);
+
+            entity.Property(a => a.AssignedToRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(a => a.AssignedToDisplayName).HasMaxLength(100);
+            entity.Property(a => a.CreatedByRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(a => a.AcknowledgedByRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(a => a.ResolvedByRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(a => a.ResolutionNotes).HasMaxLength(1000);
+            entity.Property(a => a.DismissedByRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(a => a.DismissalReason).HasMaxLength(1000);
+
+            // Optional operational references use SetNull so deleting an operational record preserves alert history.
+            entity.HasOne(a => a.Parcel)
+                .WithMany()
+                .HasForeignKey(a => a.ParcelId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(a => a.Truck)
+                .WithMany()
+                .HasForeignKey(a => a.TruckId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(a => a.Route)
+                .WithMany()
+                .HasForeignKey(a => a.RouteId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(a => a.RouteStop)
+                .WithMany()
+                .HasForeignKey(a => a.RouteStopId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AlertRoleRecipient>(entity =>
+        {
+            entity.ToTable("alert_role_recipients");
+            entity.HasKey(r => r.Id);
+
+            entity.Property(r => r.Role).HasConversion<string>().HasMaxLength(30);
+            entity.HasIndex(r => new { r.AlertId, r.Role }).IsUnique();
+            entity.HasIndex(r => r.Role);
+
+            entity.HasOne(r => r.Alert)
+                .WithMany(a => a.RoleRecipients)
+                .HasForeignKey(r => r.AlertId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<AlertActivityHistory>(entity =>
+        {
+            entity.ToTable("alert_activity_history");
+            entity.HasKey(h => h.Id);
+
+            entity.Property(h => h.Action).HasConversion<string>().HasMaxLength(30);
+            entity.Property(h => h.FromStatus).HasConversion<string>().HasMaxLength(20);
+            entity.Property(h => h.ToStatus).HasConversion<string>().HasMaxLength(20);
+            entity.Property(h => h.ActorRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(h => h.ActorDisplayName).HasMaxLength(100);
+            entity.Property(h => h.TargetRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(h => h.Notes).HasMaxLength(1000);
+
+            entity.HasIndex(h => new { h.AlertId, h.CreatedAt });
+
+            entity.HasOne(h => h.Alert)
+                .WithMany(a => a.ActivityHistory)
+                .HasForeignKey(h => h.AlertId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<AlertNotification>(entity =>
+        {
+            entity.ToTable("alert_notifications");
+            entity.HasKey(n => n.Id);
+
+            entity.Property(n => n.RecipientRole).HasConversion<string>().HasMaxLength(30);
+            entity.Property(n => n.Title).IsRequired().HasMaxLength(150);
+            entity.Property(n => n.Message).IsRequired().HasMaxLength(1000);
+
+            entity.HasIndex(n => new { n.RecipientRole, n.IsRead, n.CreatedAt });
+            entity.HasIndex(n => n.AlertId);
+
+            entity.HasOne(n => n.Alert)
+                .WithMany(a => a.Notifications)
+                .HasForeignKey(n => n.AlertId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

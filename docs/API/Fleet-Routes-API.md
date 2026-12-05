@@ -84,6 +84,7 @@ Allowed transitions on `PUT /api/routes/{routeId}/stops/{stopId}`:
 |---|---|---|---|
 | POST | `/api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}` | `201 Created` parcel assignment response | 404, 409, 503 |
 | DELETE | `/api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}` | `204 No Content` | 404, 409, 503 |
+| POST | `/api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}/delivery-exception` | `201 Created` (or `200 OK` if deduplicated) `AlertDetailResponse` — marks parcel `Exception` and raises `ParcelDeliveryException` alert atomically | 400, 404, 409, 503 |
 | POST | `/api/routes/reconcile` | `200 OK` idempotent sync summary (`routesUpdated`, `parcelsUpdated`, `updatedRouteCodes`) | 503 |
 
 ---

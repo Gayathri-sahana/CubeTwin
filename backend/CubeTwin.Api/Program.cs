@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using CubeTwin.Api.Data;
+using CubeTwin.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -23,6 +24,7 @@ builder.Services.AddOpenApi();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "";
 builder.Services.AddDbContext<CubeTwinDbContext>(options =>
     options.UseNpgsql(connectionString));
+builder.Services.AddScoped<IAlertService, AlertService>();
 
 // CORS. Add the production frontend URL to Cors:AllowedOrigins in configuration later.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
