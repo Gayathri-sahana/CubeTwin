@@ -35,6 +35,7 @@ public class ParcelDimensionService : IParcelDimensionService
     {
         var statusValid = parcel.MeasurementStatus is MeasurementStatus.MANUAL or MeasurementStatus.VERIFIED;
         return statusValid
+            && parcel.Status != ParcelStatus.Delivered
             && parcel.Length > 0
             && parcel.Width > 0
             && parcel.Height > 0

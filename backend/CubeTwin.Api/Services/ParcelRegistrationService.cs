@@ -56,6 +56,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
     public async Task<ConveyorVisionDashboardDto> GetDashboardAsync(CancellationToken ct = default)
     {
         var parcels = await _db.Parcels.AsNoTracking().ToListAsync(ct);
+        var activePlacedSet = (await GetActivePlacedParcelIdsAsync(ct)).ToHashSet();
 
         var mapped = parcels.Select(MapToResponse).ToList();
         var (pythonAvailable, pythonMsg) = _pythonVision is not null
@@ -72,7 +73,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
             ImageProcessedParcels = mapped.Count(p => p.AiDetected),
             PendingVerificationCount = mapped.Count(p => p.MeasurementStatus is MeasurementStatus.PENDING or MeasurementStatus.ESTIMATED),
             VerifiedParcels = mapped.Count(p => p.MeasurementStatus == MeasurementStatus.VERIFIED),
-            LoadPlannerReadyCount = parcels.Count(p => _dimensions.IsReadyForLoadPlanner(p)),
+            LoadPlannerReadyCount = parcels.Count(p => _dimensions.IsReadyForLoadPlanner(p) && !activePlacedSet.Contains(p.Id)),
             ModelAvailable = modelAvailable,
             ModelStatusMessage = modelStatusMessage,
             RecentParcels = mapped
@@ -121,16 +122,30 @@ public class ParcelRegistrationService : IParcelRegistrationService
 
     public async Task<List<ParcelResponse>> GetLoadPlannerReadyParcelsAsync(CancellationToken ct = default)
     {
+        var activePlacedParcelIds = await GetActivePlacedParcelIdsAsync(ct);
+
         var parcels = await _db.Parcels
             .AsNoTracking()
             .Where(p =>
                 (p.MeasurementStatus == MeasurementStatus.MANUAL || p.MeasurementStatus == MeasurementStatus.VERIFIED) &&
-                p.Length > 0 && p.Width > 0 && p.Height > 0 && p.Weight > 0)
+                p.Status != ParcelStatus.Delivered &&
+                p.Length > 0 && p.Width > 0 && p.Height > 0 && p.Weight > 0 &&
+                !activePlacedParcelIds.Contains(p.Id))
             .OrderBy(p => p.DeliverySequence)
             .ToListAsync(ct);
 
         return parcels.Select(EntityMapper.ToResponse).ToList();
     }
+
+    private Task<List<Guid>> GetActivePlacedParcelIdsAsync(CancellationToken ct) =>
+        _db.LoadingPlanItems
+            .AsNoTracking()
+            .Where(i => i.IsPlaced &&
+                (i.LoadingPlan!.Status == LoadingPlanStatus.Confirmed ||
+                 i.LoadingPlan.Status == LoadingPlanStatus.Dispatched))
+            .Select(i => i.ParcelId)
+            .Distinct()
+            .ToListAsync(ct);
 
     public async Task<ConveyorVisionParcelResponse> RegisterManualAsync(
         ManualParcelRegistrationRequest request,

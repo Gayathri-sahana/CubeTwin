@@ -59,6 +59,7 @@ public class LoadPlanService : ILoadPlanService
                 .AsNoTracking()
                 .Where(p =>
                     (p.MeasurementStatus == MeasurementStatus.MANUAL || p.MeasurementStatus == MeasurementStatus.VERIFIED) &&
+                    p.Status != ParcelStatus.Delivered &&
                     p.Length > 0 && p.Width > 0 && p.Height > 0 && p.Weight > 0 &&
                     (p.TruckId == null || p.TruckId == truck.TruckCode) &&
                     !activePlacedParcelIds.Contains(p.Id))
@@ -82,6 +83,8 @@ public class LoadPlanService : ILoadPlanService
             {
                 if (p.MeasurementStatus is not (MeasurementStatus.MANUAL or MeasurementStatus.VERIFIED))
                     throw new LoadPlanValidationException($"Parcel '{p.TrackingNumber}' is not verified (status: {p.MeasurementStatus}).");
+                if (p.Status == ParcelStatus.Delivered)
+                    throw new LoadPlanValidationException($"Parcel '{p.TrackingNumber}' is already Delivered and cannot be added to a loading plan.");
                 if (p.Length <= 0 || p.Width <= 0 || p.Height <= 0 || p.Weight <= 0)
                     throw new LoadPlanValidationException($"Parcel '{p.TrackingNumber}' has invalid dimensions or weight.");
                 if (activePlacedParcelIds.Contains(p.Id))

@@ -267,4 +267,97 @@ public class LoadPlanServiceTests
 
         await Assert.ThrowsAsync<LoadPlanConflictException>(() => service.DeleteAsync(plan2.Id!.Value));
     }
+
+    [Fact]
+    public async Task Generate_RejectsDeliveredParcels_AndKeepsManualAndVerifiedEligible()
+    {
+        await using var db = CreateInMemoryDb();
+        var truck = SeedTruck(db, "TRK-ELIG", lM: 3m, wM: 2m, hM: 2m, capKg: 200m);
+        var manualParcel = SeedParcel(db, "P-MAN", mStatus: MeasurementStatus.MANUAL);
+        var verifiedParcel = SeedParcel(db, "P-VER", mStatus: MeasurementStatus.VERIFIED);
+        var deliveredParcel = SeedParcel(db, "P-DELIV", mStatus: MeasurementStatus.VERIFIED);
+        deliveredParcel.Status = ParcelStatus.Delivered;
+        await db.SaveChangesAsync();
+
+        var service = new LoadPlanService(db, new ExtremePointPackingService());
+
+        // Explicit Delivered parcel must be rejected
+        await Assert.ThrowsAsync<LoadPlanValidationException>(() =>
+            service.GenerateAsync(new GenerateLoadPlanRequest
+            {
+                TruckId = truck.Id,
+                ParcelIds = [deliveredParcel.Id],
+                SaveAsDraft = false
+            }));
+
+        // IncludeAllEligible must include MANUAL + VERIFIED and skip Delivered
+        var plan = await service.GenerateAsync(new GenerateLoadPlanRequest
+        {
+            TruckId = truck.Id,
+            IncludeAllEligible = true,
+            SaveAsDraft = false
+        });
+
+        Assert.Equal(2, plan.PlacedParcels.Count);
+        Assert.Contains(plan.PlacedParcels, i => i.ParcelId == manualParcel.Id);
+        Assert.Contains(plan.PlacedParcels, i => i.ParcelId == verifiedParcel.Id);
+        Assert.DoesNotContain(plan.PlacedParcels, i => i.ParcelId == deliveredParcel.Id);
+    }
+
+    [Fact]
+    public async Task LoadPlannerReady_ExcludesDeliveredAndConfirmedOrDispatchedPlanParcels()
+    {
+        await using var db = CreateInMemoryDb();
+        var truck = SeedTruck(db, "TRK-RDY", lM: 3m, wM: 2m, hM: 2m, capKg: 200m);
+        var manualReady = SeedParcel(db, "P-MAN-RDY", mStatus: MeasurementStatus.MANUAL);
+        var verifiedReady = SeedParcel(db, "P-VER-RDY", mStatus: MeasurementStatus.VERIFIED);
+        var delivered = SeedParcel(db, "P-DELIV-RDY", mStatus: MeasurementStatus.VERIFIED);
+        delivered.Status = ParcelStatus.Delivered;
+        var inConfirmed = SeedParcel(db, "P-CONF-RDY", mStatus: MeasurementStatus.VERIFIED);
+        var inDispatched = SeedParcel(db, "P-DISP-RDY", mStatus: MeasurementStatus.MANUAL);
+        var inDraftOnly = SeedParcel(db, "P-DRAFT-RDY", mStatus: MeasurementStatus.VERIFIED);
+
+        db.LoadingPlans.AddRange(
+            new LoadingPlan
+            {
+                Id = Guid.NewGuid(),
+                PlanCode = "LP-CONF-1",
+                TruckId = truck.Id,
+                Status = LoadingPlanStatus.Confirmed,
+                Items = [new LoadingPlanItem { Id = Guid.NewGuid(), ParcelId = inConfirmed.Id, IsPlaced = true, LoadingSequence = 1 }]
+            },
+            new LoadingPlan
+            {
+                Id = Guid.NewGuid(),
+                PlanCode = "LP-DISP-1",
+                TruckId = truck.Id,
+                Status = LoadingPlanStatus.Dispatched,
+                Items = [new LoadingPlanItem { Id = Guid.NewGuid(), ParcelId = inDispatched.Id, IsPlaced = true, LoadingSequence = 1 }]
+            },
+            new LoadingPlan
+            {
+                Id = Guid.NewGuid(),
+                PlanCode = "LP-DRAFT-1",
+                TruckId = truck.Id,
+                Status = LoadingPlanStatus.Draft,
+                Items = [new LoadingPlanItem { Id = Guid.NewGuid(), ParcelId = inDraftOnly.Id, IsPlaced = true, LoadingSequence = 1 }]
+            });
+        await db.SaveChangesAsync();
+
+        var dimensions = new ParcelDimensionService();
+        Assert.True(dimensions.IsReadyForLoadPlanner(manualReady));
+        Assert.True(dimensions.IsReadyForLoadPlanner(verifiedReady));
+        Assert.False(dimensions.IsReadyForLoadPlanner(delivered));
+
+        var registration = new ParcelRegistrationService(db, null!, dimensions, null!);
+        var ready = await registration.GetLoadPlannerReadyParcelsAsync();
+
+        var readyIds = ready.Select(p => p.Id).ToHashSet();
+        Assert.Contains(manualReady.Id, readyIds);
+        Assert.Contains(verifiedReady.Id, readyIds);
+        Assert.Contains(inDraftOnly.Id, readyIds);
+        Assert.DoesNotContain(delivered.Id, readyIds);
+        Assert.DoesNotContain(inConfirmed.Id, readyIds);
+        Assert.DoesNotContain(inDispatched.Id, readyIds);
+    }
 }

@@ -492,7 +492,7 @@ export default function LoadPlannerPage() {
             <div className="space-y-6">
               <UtilizationSummary plan={activePlan} />
               <TruckViewport3D
-                key={`${activePlan.planCode}-${activePlan.placedParcels.length}`}
+                key={`${activePlan.id ?? activePlan.planCode}-${activePlan.createdAtUtc}-${activePlan.placedParcels.length}`}
                 truckLengthM={activePlan.truckLengthM}
                 truckWidthM={activePlan.truckWidthM}
                 truckHeightM={activePlan.truckHeightM}
