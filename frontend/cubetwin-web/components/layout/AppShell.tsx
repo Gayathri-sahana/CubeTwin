@@ -9,18 +9,70 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
   const page = pathname.startsWith("/parcels")
-    ? { title: "Parcel Management", subtitle: "Simulated Parcel Records" }
+    ? {
+        title: "Parcel Management",
+        subtitle: "Supabase Parcel Records",
+        mode: "live-db" as const,
+      }
     : pathname.startsWith("/trucks")
-      ? { title: "Truck Management", subtitle: "Simulated Fleet Records" }
-      : pathname.startsWith("/alerts/manage")
-        ? { title: "Alert Management", subtitle: "Search, Filter & Manage Alerts" }
-        : pathname.startsWith("/alerts/")
-          ? { title: "Alert Details", subtitle: "Lifecycle Actions & Activity History" }
-          : pathname.startsWith("/alerts")
-            ? { title: "Alerts & Operations", subtitle: "Simulated Operational Alerts" }
-            : pathname.startsWith("/notifications")
-              ? { title: "Notifications Centre", subtitle: "In-App Operational Notifications" }
-              : { title: "Overview Dashboard", subtitle: "Smart Hub Logistics Operations" };
+      ? {
+          title: "Truck Management",
+          subtitle: "Supabase Fleet Records",
+          mode: "live-db" as const,
+        }
+      : pathname.startsWith("/conveyor-vision")
+        ? {
+            title: "Conveyor Vision",
+            subtitle: "Parcel Registration & AI Dimensioning",
+            mode: "live-ai" as const,
+          }
+        : pathname.startsWith("/load-planner")
+          ? {
+              title: "3D Load Planner",
+              subtitle: "Volumetric Cargo Optimization",
+              mode: "live-db" as const,
+            }
+          : pathname.startsWith("/routes")
+            ? {
+                title: "Fleet & Routes",
+                subtitle: "Route Planning, Stops & Dispatch",
+                mode: "live-db" as const,
+              }
+            : pathname.startsWith("/alerts/manage")
+              ? {
+                  title: "Alert Management",
+                  subtitle: "Search, Filter & Manage Alerts",
+                  mode: "live-db" as const,
+                }
+              : pathname.startsWith("/alerts/")
+                ? {
+                    title: "Alert Details",
+                    subtitle: "Lifecycle Actions & Activity History",
+                    mode: "live-db" as const,
+                  }
+                : pathname.startsWith("/alerts")
+                  ? {
+                      title: "Alerts & Operations",
+                      subtitle: "Operational Alerts Dashboard",
+                      mode: "live-db" as const,
+                    }
+                  : pathname.startsWith("/notifications")
+                    ? {
+                        title: "Notifications Centre",
+                        subtitle: "In-App Operational Notifications",
+                        mode: "live-db" as const,
+                      }
+                    : pathname.startsWith("/control-tower")
+                      ? {
+                          title: "AI Control Tower",
+                          subtitle: "Operational Intelligence & Exception Monitoring",
+                          mode: "live-ai" as const,
+                        }
+                      : {
+                          title: "Overview Dashboard",
+                          subtitle: "Live Operational KPIs & Hub Summary",
+                          mode: "live-db" as const,
+                        };
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -29,6 +81,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <Header
           title={page.title}
           subtitle={page.subtitle}
+          mode={page.mode}
           onMenuClick={() => setSidebarOpen(true)}
         />
         <main className="flex-1 px-4 py-6 sm:px-6">{children}</main>

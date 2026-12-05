@@ -15,10 +15,10 @@ export type Truck = {
   truckCode: string; // e.g. TRK-104
   registrationNumber: string;
   truckType: string;
-  length: number; // metres
-  width: number; // metres
-  height: number; // metres
-  maxWeightCapacity: number; // kg
+  lengthM: number; // m (canonical API standard)
+  widthM: number; // m (canonical API standard)
+  heightM: number; // m (canonical API standard)
+  maxWeightCapacityKg: number; // kg (API standard)
   status: TruckStatus;
   // Calculated by the backend from the assigned parcels. Never calculated in the frontend.
   parcelCount: number;

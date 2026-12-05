@@ -24,6 +24,7 @@ import {
   type TruckInput,
   type TruckStatus,
 } from "@/lib/types/truck";
+import { formatDimensionsM } from "@/lib/utils/units";
 import TruckCapacityBar from "@/components/trucks/TruckCapacityBar";
 import TruckDetails from "@/components/trucks/TruckDetails";
 import TruckForm from "@/components/trucks/TruckForm";
@@ -321,12 +322,12 @@ export default function TrucksPage() {
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{t.registrationNumber}</td>
                     <td className="py-3 pr-4 text-slate-700">{t.truckType}</td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
-                      {t.length} × {t.width} × {t.height} m
+                      {formatDimensionsM(t.lengthM, t.widthM, t.heightM)}
                     </td>
                     <td className="py-3 pr-4">
                       <TruckCapacityBar
                         assignedWeight={t.assignedWeight}
-                        maxWeightCapacity={t.maxWeightCapacity}
+                        maxWeightCapacity={t.maxWeightCapacityKg}
                         remainingWeight={t.remainingWeight}
                         compact
                       />

@@ -226,7 +226,7 @@ export default function RouteForm({ route, onSave, onCancel }: RouteFormProps) {
                   <option key={t.id} value={t.id}>
                     {t.truckCode} ({t.registrationNumber}) —{" "}
                     {truckStatusLabels[t.status]} ·{" "}
-                    {t.maxWeightCapacity.toLocaleString()} kg max
+                    {t.maxWeightCapacityKg.toLocaleString()} kg max
                     {route?.truckId === t.id ? " · Current" : ""}
                   </option>
                 ))}

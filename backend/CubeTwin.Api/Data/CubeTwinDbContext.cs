@@ -18,6 +18,8 @@ public class CubeTwinDbContext : DbContext
     public DbSet<AlertRoleRecipient> AlertRoleRecipients => Set<AlertRoleRecipient>();
     public DbSet<AlertActivityHistory> AlertActivityHistory => Set<AlertActivityHistory>();
     public DbSet<AlertNotification> AlertNotifications => Set<AlertNotification>();
+    public DbSet<LoadingPlan> LoadingPlans => Set<LoadingPlan>();
+    public DbSet<LoadingPlanItem> LoadingPlanItems => Set<LoadingPlanItem>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -59,10 +61,31 @@ public class CubeTwinDbContext : DbContext
 
             entity.Property(p => p.Destination).IsRequired().HasMaxLength(200);
 
-            entity.Property(p => p.Length).HasPrecision(8, 2);
-            entity.Property(p => p.Width).HasPrecision(8, 2);
-            entity.Property(p => p.Height).HasPrecision(8, 2);
+            entity.Property(p => p.Length).HasPrecision(10, 4);
+            entity.Property(p => p.Width).HasPrecision(10, 4);
+            entity.Property(p => p.Height).HasPrecision(10, 4);
             entity.Property(p => p.Weight).HasPrecision(10, 2);
+
+            entity.Property(p => p.Name).HasMaxLength(150);
+            entity.Property(p => p.Category).HasMaxLength(100);
+            entity.Property(p => p.Description).HasMaxLength(500);
+            entity.Property(p => p.VolumeCm3).HasPrecision(14, 2).HasDefaultValue(0m);
+            entity.Property(p => p.VolumeM3).HasPrecision(12, 6).HasDefaultValue(0m);
+            entity.Property(p => p.RegistrationMethod)
+                .HasConversion<string>()
+                .HasMaxLength(20)
+                .HasDefaultValue(RegistrationMethod.MANUAL)
+                .HasSentinel((RegistrationMethod)(-1));
+            entity.Property(p => p.MeasurementStatus)
+                .HasConversion<string>()
+                .HasMaxLength(20)
+                .HasDefaultValue(MeasurementStatus.MANUAL)
+                .HasSentinel((MeasurementStatus)(-1));
+            entity.Property(p => p.ImageReference).HasMaxLength(500);
+            entity.Property(p => p.SecondaryImageReference).HasMaxLength(500);
+            entity.Property(p => p.ConfidenceScore).HasPrecision(5, 4);
+            entity.Property(p => p.CreatedAtUtc).HasDefaultValueSql("NOW()");
+            entity.Property(p => p.UpdatedAtUtc).HasDefaultValueSql("NOW()");
 
             // Stored as text ("Received", "Loaded", ...) so it matches the frontend.
             entity.Property(p => p.Status).HasConversion<string>().HasMaxLength(20);
@@ -249,6 +272,61 @@ public class CubeTwinDbContext : DbContext
             entity.HasOne(n => n.Alert)
                 .WithMany(a => a.Notifications)
                 .HasForeignKey(n => n.AlertId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<LoadingPlan>(entity =>
+        {
+            entity.ToTable("loading_plans");
+            entity.HasKey(lp => lp.Id);
+
+            entity.Property(lp => lp.PlanCode).IsRequired().HasMaxLength(30);
+            entity.HasIndex(lp => lp.PlanCode).IsUnique();
+
+            entity.Property(lp => lp.Status)
+                .HasConversion<string>()
+                .HasMaxLength(20)
+                .HasDefaultValue(LoadingPlanStatus.Draft)
+                .HasSentinel((LoadingPlanStatus)(-1));
+
+            entity.Property(lp => lp.TotalWeightKg).HasPrecision(10, 2);
+            entity.Property(lp => lp.MaxWeightCapacityKg).HasPrecision(10, 2);
+            entity.Property(lp => lp.UsedVolumeM3).HasPrecision(12, 6);
+            entity.Property(lp => lp.TruckVolumeM3).HasPrecision(12, 6);
+            entity.Property(lp => lp.VolumeUtilizationPct).HasPrecision(5, 2);
+            entity.Property(lp => lp.WeightUtilizationPct).HasPrecision(5, 2);
+            entity.Property(lp => lp.CreatedAtUtc).HasDefaultValueSql("NOW()");
+            entity.Property(lp => lp.UpdatedAtUtc).HasDefaultValueSql("NOW()");
+
+            entity.HasOne(lp => lp.Truck)
+                .WithMany()
+                .HasForeignKey(lp => lp.TruckId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<LoadingPlanItem>(entity =>
+        {
+            entity.ToTable("loading_plan_items");
+            entity.HasKey(i => i.Id);
+
+            entity.HasIndex(i => new { i.LoadingPlanId, i.ParcelId }).IsUnique();
+
+            entity.Property(i => i.UnplacedReason).HasMaxLength(100);
+            entity.Property(i => i.PositionXM).HasPrecision(12, 5);
+            entity.Property(i => i.PositionYM).HasPrecision(12, 5);
+            entity.Property(i => i.PositionZM).HasPrecision(12, 5);
+            entity.Property(i => i.OrientedLengthM).HasPrecision(12, 5);
+            entity.Property(i => i.OrientedWidthM).HasPrecision(12, 5);
+            entity.Property(i => i.OrientedHeightM).HasPrecision(12, 5);
+
+            entity.HasOne(i => i.LoadingPlan)
+                .WithMany(lp => lp.Items)
+                .HasForeignKey(i => i.LoadingPlanId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(i => i.Parcel)
+                .WithMany()
+                .HasForeignKey(i => i.ParcelId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

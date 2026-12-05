@@ -13,11 +13,16 @@ namespace CubeTwin.Api.Controllers;
 public class ParcelsController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
-    private readonly IAlertService _alerts;
+    private readonly IAlertService? _alerts;
+    private readonly IControlTowerNotificationService? _notifications;
 
-    public ParcelsController(CubeTwinDbContext db, IAlertService alerts)
+    public ParcelsController(
+        CubeTwinDbContext db,
+        IControlTowerNotificationService? notifications = null,
+        IAlertService? alerts = null)
     {
         _db = db;
+        _notifications = notifications;
         _alerts = alerts;
     }
 
@@ -61,9 +66,9 @@ public class ParcelsController : ControllerBase
         CopyValues(request, parcel);
         parcel.TruckId = truckCode;
 
-        var needsIncompleteAlert = IsMissingOperationalTruckAssignment(parcel);
-        var needsCapacitySync = !string.IsNullOrWhiteSpace(truckCode);
-        await using var transaction = (needsIncompleteAlert || needsCapacitySync)
+        var needsIncompleteAlert = _alerts is not null && IsMissingOperationalTruckAssignment(parcel);
+        var needsCapacitySync = _alerts is not null && !string.IsNullOrWhiteSpace(truckCode);
+        await using var transaction = (needsIncompleteAlert || needsCapacitySync) && _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync()
             : null;
 
@@ -77,7 +82,7 @@ public class ParcelsController : ControllerBase
             }
             if (needsCapacitySync)
             {
-                await _alerts.SyncTruckCapacityAlertAsync(truckCode!);
+                await _alerts!.SyncTruckCapacityAlertAsync(truckCode!);
             }
             if (transaction is not null)
                 await transaction.CommitAsync();
@@ -94,6 +99,16 @@ public class ParcelsController : ControllerBase
             await TryRaiseTechnicalProcessingFailureAsync(null, trackingNumber,
                 $"Unexpected database error while creating parcel '{trackingNumber}'.");
             throw;
+        }
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelCreated",
+                "Parcel",
+                parcel.Id,
+                $"Parcel {parcel.TrackingNumber} registered.",
+                DateTime.UtcNow));
         }
 
         return CreatedAtAction(nameof(GetById), new { id = parcel.Id }, ParcelResponse.FromParcel(parcel));
@@ -196,12 +211,13 @@ public class ParcelsController : ControllerBase
         }
 
         var previousTruckCode = parcel.TruckId;
+        var previousStatus = parcel.Status;
         CopyValues(request, parcel);
         parcel.TruckId = truckCode;
 
-        var needsIncompleteAlert = IsMissingOperationalTruckAssignment(parcel);
-        var needsCapacitySync = !string.IsNullOrWhiteSpace(truckCode) || !string.IsNullOrWhiteSpace(previousTruckCode);
-        await using var transaction = (needsIncompleteAlert || needsCapacitySync)
+        var needsIncompleteAlert = _alerts is not null && IsMissingOperationalTruckAssignment(parcel);
+        var needsCapacitySync = _alerts is not null && (!string.IsNullOrWhiteSpace(truckCode) || !string.IsNullOrWhiteSpace(previousTruckCode));
+        await using var transaction = (needsIncompleteAlert || needsCapacitySync) && _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync()
             : null;
 
@@ -212,11 +228,11 @@ public class ParcelsController : ControllerBase
             {
                 await RaiseIncompleteParcelAlertAsync(parcel);
             }
-            if (!string.IsNullOrWhiteSpace(truckCode))
+            if (_alerts is not null && !string.IsNullOrWhiteSpace(truckCode))
             {
                 await _alerts.SyncTruckCapacityAlertAsync(truckCode);
             }
-            if (!string.IsNullOrWhiteSpace(previousTruckCode) &&
+            if (_alerts is not null && !string.IsNullOrWhiteSpace(previousTruckCode) &&
                 !string.Equals(previousTruckCode, truckCode, StringComparison.OrdinalIgnoreCase))
             {
                 await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode);
@@ -235,6 +251,17 @@ public class ParcelsController : ControllerBase
             await TryRaiseTechnicalProcessingFailureAsync(parcel.Id, trackingNumber,
                 $"Unexpected database error while updating parcel '{trackingNumber}'.");
             throw;
+        }
+
+        if (_notifications is not null)
+        {
+            var eventType = previousStatus != parcel.Status ? "ParcelStatusChanged" : "ParcelUpdated";
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                eventType,
+                "Parcel",
+                parcel.Id,
+                $"Parcel {parcel.TrackingNumber} updated (status: {parcel.Status}).",
+                DateTime.UtcNow));
         }
 
         return ParcelResponse.FromParcel(parcel);
@@ -259,8 +286,8 @@ public class ParcelsController : ControllerBase
         }
 
         var previousTruckCode = parcel.TruckId;
-        var needsCapacitySync = !string.IsNullOrWhiteSpace(previousTruckCode);
-        await using var transaction = needsCapacitySync
+        var needsCapacitySync = _alerts is not null && !string.IsNullOrWhiteSpace(previousTruckCode);
+        await using var transaction = needsCapacitySync && _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync()
             : null;
 
@@ -270,7 +297,7 @@ public class ParcelsController : ControllerBase
             await _db.SaveChangesAsync();
             if (needsCapacitySync)
             {
-                await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode!);
+                await _alerts!.SyncTruckCapacityAlertAsync(previousTruckCode!);
             }
             if (transaction is not null)
                 await transaction.CommitAsync();
@@ -286,6 +313,16 @@ public class ParcelsController : ControllerBase
                 Title = "Parcel is in use",
                 Detail = $"Parcel '{parcel.TrackingNumber}' cannot be deleted because it is referenced by existing route records."
             });
+        }
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "ParcelDeleted",
+                "Parcel",
+                parcel.Id,
+                $"Parcel {parcel.TrackingNumber} deleted.",
+                DateTime.UtcNow));
         }
         return NoContent();
     }
@@ -313,7 +350,7 @@ public class ParcelsController : ControllerBase
             .Where(p => p.TruckId == truck.TruckCode && p.Id != ignoreParcelId)
             .SumAsync(p => p.Weight);
 
-        if (assignedWeight + request.Weight > truck.MaxWeightCapacity)
+        if (assignedWeight + request.WeightKg > truck.MaxWeightCapacity)
         {
             var remaining = Math.Max(0, truck.MaxWeightCapacity - assignedWeight);
             return (Conflict(new ProblemDetails
@@ -321,7 +358,7 @@ public class ParcelsController : ControllerBase
                 Status = StatusCodes.Status409Conflict,
                 Title = "Truck capacity exceeded",
                 Detail = $"Truck '{truck.TruckCode}' has {remaining} kg of capacity left " +
-                         $"(max {truck.MaxWeightCapacity} kg), but this parcel weighs {request.Weight} kg."
+                         $"(max {truck.MaxWeightCapacity} kg), but this parcel weighs {request.WeightKg} kg."
             }), null);
         }
 
@@ -336,16 +373,7 @@ public class ParcelsController : ControllerBase
 
     private static void CopyValues(CreateParcelRequest request, Parcel parcel)
     {
-        parcel.TrackingNumber = request.TrackingNumber.Trim();
-        parcel.Destination = request.Destination.Trim();
-        parcel.Length = request.Length;
-        parcel.Width = request.Width;
-        parcel.Height = request.Height;
-        parcel.Weight = request.Weight;
-        parcel.DeliverySequence = request.DeliverySequence;
-        parcel.Fragile = request.Fragile;
-        parcel.Status = request.Status!.Value;
-        parcel.TruckId = string.IsNullOrWhiteSpace(request.TruckId) ? null : request.TruckId.Trim();
+        EntityMapper.ApplyToEntity(request, parcel);
     }
 
     // Rejects values that are not a real status (for example a number like 99).
@@ -382,19 +410,22 @@ public class ParcelsController : ControllerBase
         string.IsNullOrWhiteSpace(parcel.TruckId);
 
     private Task RaiseIncompleteParcelAlertAsync(Parcel parcel) =>
-        _alerts.CreateAlertAsync(new CreateAlertRequest
-        {
-            Category = AlertCategory.Parcel,
-            AlertType = AlertType.IncompleteParcelInformation,
-            Severity = AlertSeverity.Medium,
-            Title = $"Incomplete operational info for parcel {parcel.TrackingNumber}",
-            Message = $"Parcel '{parcel.TrackingNumber}' entered {parcel.Status} stage without an assigned truck.",
-            DedupeKey = $"IncompleteParcelInformation:{parcel.Id:D}",
-            ParcelId = parcel.Id
-        });
+        _alerts is null
+            ? Task.CompletedTask
+            : _alerts.CreateAlertAsync(new CreateAlertRequest
+            {
+                Category = AlertCategory.Parcel,
+                AlertType = AlertType.IncompleteParcelInformation,
+                Severity = AlertSeverity.Medium,
+                Title = $"Incomplete operational info for parcel {parcel.TrackingNumber}",
+                Message = $"Parcel '{parcel.TrackingNumber}' entered {parcel.Status} stage without an assigned truck.",
+                DedupeKey = $"IncompleteParcelInformation:{parcel.Id:D}",
+                ParcelId = parcel.Id
+            });
 
     private async Task TryRaiseTechnicalProcessingFailureAsync(Guid? parcelId, string trackingNumber, string reason)
     {
+        if (_alerts is null) return;
         try
         {
             _db.ChangeTracker.Clear();

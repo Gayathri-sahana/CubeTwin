@@ -27,11 +27,11 @@ const navItems: NavItem[] = [
   { label: "Overview Dashboard", icon: LayoutDashboard, href: "/" },
   { label: "Parcel Management", icon: Package, href: "/parcels" },
   { label: "Truck Management", icon: Truck, href: "/trucks" },
-  { label: "Conveyor Vision", icon: Camera },
-  { label: "3D Load Planner", icon: Boxes },
+  { label: "Conveyor Vision", icon: Camera, href: "/conveyor-vision" },
+  { label: "3D Load Planner", icon: Boxes, href: "/load-planner" },
   { label: "Fleet & Routes", icon: Route, href: "/routes" },
   { label: "Alerts & Operations", icon: AlertTriangle, href: "/alerts" },
-  { label: "AI Control Tower", icon: Bot },
+  { label: "AI Control Tower", icon: Bot, href: "/control-tower" },
   { label: "Reports & Analytics", icon: BarChart3 },
 ];
 
@@ -69,7 +69,7 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
               <p className="text-base font-semibold leading-tight text-white">
                 CubeTwin
               </p>
-              <p className="text-xs text-slate-400">Smart Hub Digital Twin</p>
+              <p className="text-xs text-slate-400">Smart Hub Operations</p>
             </div>
           </div>
           <button

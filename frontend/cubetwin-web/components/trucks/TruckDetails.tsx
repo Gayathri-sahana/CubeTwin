@@ -5,6 +5,7 @@ import { AlertCircle, Loader2, Package, X } from "lucide-react";
 import { getParcels } from "@/lib/api/parcels";
 import type { Parcel } from "@/lib/types/parcel";
 import type { Truck } from "@/lib/types/truck";
+import { formatDimensionsM } from "@/lib/utils/units";
 import StatusBadge from "@/components/parcels/StatusBadge";
 import TruckCapacityBar from "@/components/trucks/TruckCapacityBar";
 import TruckStatusBadge from "@/components/trucks/TruckStatusBadge";
@@ -79,9 +80,9 @@ export default function TruckDetails({
     { label: "Status", value: <TruckStatusBadge status={truck.status} /> },
     {
       label: "Dimensions",
-      value: `${truck.length} × ${truck.width} × ${truck.height} m`,
+      value: formatDimensionsM(truck.lengthM, truck.widthM, truck.heightM),
     },
-    { label: "Maximum weight capacity", value: kg(truck.maxWeightCapacity) },
+    { label: "Maximum weight capacity", value: kg(truck.maxWeightCapacityKg) },
     { label: "Assigned weight", value: kg(truck.assignedWeight) },
     { label: "Remaining weight", value: kg(truck.remainingWeight) },
     { label: "Assigned parcels", value: truck.parcelCount },
@@ -126,7 +127,7 @@ export default function TruckDetails({
           </h3>
           <TruckCapacityBar
             assignedWeight={truck.assignedWeight}
-            maxWeightCapacity={truck.maxWeightCapacity}
+            maxWeightCapacity={truck.maxWeightCapacityKg}
             remainingWeight={truck.remainingWeight}
           />
         </section>
@@ -212,7 +213,7 @@ export default function TruckDetails({
                         {p.destination}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">
-                        {p.weight} kg
+                        {p.weightKg} kg
                       </td>
                       <td className="px-3 py-2.5 text-slate-700">
                         {p.deliverySequence}

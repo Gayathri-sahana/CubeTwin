@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using CubeTwin.Api.Data;
+using CubeTwin.Api.Hubs;
 using CubeTwin.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -18,6 +19,7 @@ builder.Services
     });
 
 builder.Services.AddOpenApi();
+builder.Services.AddSignalR();
 
 // Database. The connection string comes from configuration (user secrets or the
 // ConnectionStrings__DefaultConnection environment variable). It is never hardcoded.
@@ -26,13 +28,39 @@ builder.Services.AddDbContext<CubeTwinDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddScoped<IAlertService, AlertService>();
 
+// Conveyor Vision services (image storage, OpenCV processing, ONNX inference, calibration, registration).
+builder.Services.Configure<ConveyorVisionOptions>(
+    builder.Configuration.GetSection(ConveyorVisionOptions.SectionName));
+builder.Services.AddSingleton<IImageStorageService, LocalImageStorageService>();
+builder.Services.AddSingleton<IImageProcessingService, ImageProcessingService>();
+builder.Services.AddSingleton<IOnnxInferenceService, OnnxInferenceService>();
+builder.Services.AddSingleton<IScaleCalibrationService, ScaleCalibrationService>();
+builder.Services.AddHttpClient<IPythonVisionClient, PythonVisionClient>();
+builder.Services.AddSingleton<ILoadPackingService, ExtremePointPackingService>();
+builder.Services.AddScoped<ILoadPlanService, LoadPlanService>();
+builder.Services.AddScoped<IParcelDimensionService, ParcelDimensionService>();
+builder.Services.AddScoped<IParcelDetectionService, ParcelDetectionService>();
+builder.Services.AddScoped<IParcelRegistrationService, ParcelRegistrationService>();
+builder.Services.Configure<ControlTowerOptions>(
+    builder.Configuration.GetSection(ControlTowerOptions.SectionName));
+builder.Services.Configure<ControlTowerLlmOptions>(
+    builder.Configuration.GetSection(ControlTowerLlmOptions.SectionName));
+builder.Services.AddSingleton<ControlTowerContextBuilder>();
+builder.Services.AddSingleton<ControlTowerLlmValidator>();
+builder.Services.AddSingleton<ControlTowerLlmCache>();
+builder.Services.AddHttpClient<ILlmControlTowerProvider, GeminiControlTowerProvider>();
+builder.Services.AddSingleton<IControlTowerExplanationService, ControlTowerExplanationService>();
+builder.Services.AddSingleton<IControlTowerOperationalBriefService, ControlTowerOperationalBriefService>();
+builder.Services.AddSingleton<IControlTowerNotificationService, ControlTowerNotificationService>();
+builder.Services.AddScoped<IControlTowerAnalyzerService, ControlTowerAnalyzerService>();
+
 // CORS. Add the production frontend URL to Cors:AllowedOrigins in configuration later.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
     ?? ["http://localhost:3000"];
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Frontend", policy =>
-        policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod());
+        policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials());
 });
 
 var app = builder.Build();
@@ -98,5 +126,6 @@ else
 app.UseCors("Frontend");
 app.UseAuthorization();
 app.MapControllers();
+app.MapHub<ControlTowerHub>("/hubs/control-tower");
 
 app.Run();

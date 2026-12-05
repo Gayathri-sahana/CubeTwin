@@ -751,7 +751,7 @@ export default function RouteDetails({
                                     {assignableParcels.map((p) => (
                                       <option key={p.id} value={p.id}>
                                         {p.trackingNumber} — {p.destination} ·{" "}
-                                        {p.weight} kg · {p.status}
+                                        {p.weightKg} kg · {p.status}
                                       </option>
                                     ))}
                                   </select>
