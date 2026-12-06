@@ -38,7 +38,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 subtitle: "Route Planning, Stops & Dispatch",
                 mode: "live-db" as const,
               }
-            : pathname.startsWith("/alerts/manage")
+            : pathname.startsWith("/driver")
+              ? {
+                  title: "Driver Dashboard",
+                  subtitle: "Mobile Delivery & Stop Updates",
+                  mode: "live-db" as const,
+                }
+              : pathname.startsWith("/alerts/manage")
               ? {
                   title: "Alert Management",
                   subtitle: "Search, Filter & Manage Alerts",

@@ -129,6 +129,7 @@ export default function ControlTowerPage() {
           // Keep current view if a background realtime refresh fails
         })
         .finally(() => {
+          setLoading(false);
           inFlightRef.current = false;
         });
     },
@@ -147,11 +148,9 @@ export default function ControlTowerPage() {
     }
   }
 
-  // Initial full load on mount.
+  // Initial full load on mount (StrictMode-safe: never skipped by stale inFlightRef).
   useEffect(() => {
     let cancelled = false;
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
     fetchControlTowerRef
       .current()
       .finally(() => {
@@ -159,7 +158,6 @@ export default function ControlTowerPage() {
           setLoading(false);
           setRefreshing(false);
         }
-        inFlightRef.current = false;
       });
     return () => {
       cancelled = true;
