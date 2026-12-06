@@ -587,6 +587,13 @@ export default function RouteDetails({
                   {orderedStops.map((stop) => {
                     const stopOpen =
                       stop.status === "Pending" || stop.status === "Arrived";
+                    const hasPendingPrecedingStop = orderedStops.some(
+                      (other) =>
+                        other.sequenceNumber < stop.sequenceNumber &&
+                        (other.status === "Pending" || other.status === "Arrived"),
+                    );
+                    const isNextAvailableStop =
+                      routeActive && stopOpen && !hasPendingPrecedingStop;
                     const canEditStop = routeActive && stopOpen;
                     const canDeleteStop =
                       route.status === "Planned" &&
@@ -620,6 +627,11 @@ export default function RouteDetails({
                                 {stop.stopName}
                               </h4>
                               <RouteStopStatusBadge status={stop.status} />
+                              {isNextAvailableStop && (
+                                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                                  Next Stop
+                                </span>
+                              )}
                             </div>
                             <p className="mt-1 text-sm text-slate-700">
                               {stop.destination}

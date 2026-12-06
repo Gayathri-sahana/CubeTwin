@@ -1,3 +1,5 @@
+import type { DriverLicenceStatus } from "@/lib/types/driver";
+
 export const truckStatuses = ["Available", "InUse", "Maintenance"] as const;
 
 export type TruckStatus = (typeof truckStatuses)[number];
@@ -24,10 +26,24 @@ export type Truck = {
   parcelCount: number;
   assignedWeight: number; // kg
   remainingWeight: number; // kg
+  // Active one-to-one driver assignment (null when unassigned).
+  assignedDriverId?: string | null;
+  assignedDriverCode?: string | null;
+  assignedDriverName?: string | null;
+  assignedDriverPhoneNumber?: string | null;
+  assignedDriverLicenceStatus?: DriverLicenceStatus | null;
 };
 
 // Data sent to the API when creating or updating a truck.
 export type TruckInput = Omit<
   Truck,
-  "id" | "parcelCount" | "assignedWeight" | "remainingWeight"
+  | "id"
+  | "parcelCount"
+  | "assignedWeight"
+  | "remainingWeight"
+  | "assignedDriverId"
+  | "assignedDriverCode"
+  | "assignedDriverName"
+  | "assignedDriverPhoneNumber"
+  | "assignedDriverLicenceStatus"
 >;

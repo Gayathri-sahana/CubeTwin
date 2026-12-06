@@ -34,4 +34,10 @@ public class CreateParcelRequest
 
     [StringLength(20)]
     public string? TruckId { get; set; }
+
+    public Guid? RouteId { get; set; }
+
+    public Guid? RouteStopId { get; set; }
+
+    public bool SyncRouteAssignment { get; set; }
 }

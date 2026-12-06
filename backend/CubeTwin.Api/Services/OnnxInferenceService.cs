@@ -58,9 +58,9 @@ public sealed class OnnxInferenceService : IOnnxInferenceService, IDisposable
 
     public string ModelStatusMessage => File.Exists(_resolvedModelPath)
         ? (_session.Value is not null
-            ? $"ONNX model loaded ({Path.GetFileName(_resolvedModelPath)})."
-            : $"ONNX model file found at '{_options.ModelPath}', but failed to initialize InferenceSession: {_loadError ?? "incompatible model format"}.")
-        : $"YOLO ONNX model weights not found at '{_options.ModelPath}' (resolved: '{_resolvedModelPath}'). Place a trained YOLOv8 ONNX model there or configure ConveyorVision:ModelPath. Manual measurement entry remains available.";
+            ? $"Legacy local inference model loaded ({Path.GetFileName(_resolvedModelPath)})."
+            : $"Local inference model file found at '{_options.ModelPath}', but failed to initialize InferenceSession: {_loadError ?? "incompatible model format"}.")
+        : $"Local fallback model not configured at '{_options.ModelPath}' (resolved: '{_resolvedModelPath}'). Active inference uses the Python FastAPI service (Grounding DINO Tiny + Depth Anything V2 + OpenCV); manual measurement entry remains available.";
 
     public List<BoundingBoxDto> Detect(PreprocessedImageResult image)
     {

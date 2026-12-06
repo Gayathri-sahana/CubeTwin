@@ -24,6 +24,10 @@ import {
 import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import type { ConveyorVisionParcel } from "@/lib/types/conveyor-vision";
 import { calculateVolumeM3, formatMetres } from "@/lib/utils/units";
+import {
+  filterPendingProcessingParcels,
+  selectNextPendingParcelId,
+} from "@/lib/utils/verification-queue";
 
 function ProcessContent() {
   const searchParams = useSearchParams();
@@ -39,34 +43,38 @@ function ProcessContent() {
   const [referenceType, setReferenceType] = useState("");
   const [referenceWidthM, setReferenceWidthM] = useState("");
 
-  const loadDrafts = useCallback(async () => {
-    try {
-      const list = await getConveyorVisionParcels({ method: "IMAGE" });
-      setDrafts(list);
-      setLoadError("");
-      setError("");
+  const loadDrafts = useCallback(
+    async (preferredId: string | null = idParam) => {
+      try {
+        const list = await getConveyorVisionParcels({ method: "IMAGE" });
+        const pending = filterPendingProcessingParcels(list);
+        setDrafts(pending);
+        setLoadError("");
+        setError("");
 
-      const targetId = idParam || list[0]?.id || "";
-      setSelectedId(targetId);
-      if (targetId) {
-        const detail = await getConveyorVisionParcel(targetId);
-        setParcel(detail);
-      } else {
-        setParcel(null);
+        const targetId = selectNextPendingParcelId(pending, { preferredId });
+        setSelectedId(targetId);
+        if (targetId) {
+          const detail = await getConveyorVisionParcel(targetId);
+          setParcel(detail);
+        } else {
+          setParcel(null);
+        }
+      } catch (err) {
+        setLoadError(
+          err instanceof Error ? err.message : "Could not load image drafts.",
+        );
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : "Could not load image drafts.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [idParam]);
+    },
+    [idParam],
+  );
 
   function handleRetryLoad() {
     setLoading(true);
     setLoadError("");
-    void loadDrafts();
+    void loadDrafts(idParam);
   }
 
   useEffect(() => {
@@ -74,10 +82,13 @@ function ProcessContent() {
     getConveyorVisionParcels({ method: "IMAGE" })
       .then(async (list) => {
         if (!active) return;
-        setDrafts(list);
+        const pending = filterPendingProcessingParcels(list);
+        setDrafts(pending);
         setLoadError("");
         setError("");
-        const targetId = idParam || list[0]?.id || "";
+        const targetId = selectNextPendingParcelId(pending, {
+          preferredId: idParam,
+        });
         setSelectedId(targetId);
         if (targetId) {
           const detail = await getConveyorVisionParcel(targetId);
@@ -126,9 +137,8 @@ function ProcessContent() {
           Number(referenceWidthM) > 0 ? Number(referenceWidthM) : undefined,
       });
       setParcel(updated);
-      setDrafts((prev) =>
-        prev.map((d) => (d.id === updated.id ? updated : d)),
-      );
+      const refreshed = await getConveyorVisionParcels({ method: "IMAGE" });
+      setDrafts(filterPendingProcessingParcels(refreshed));
       emitNotificationsUpdated();
     } catch (err) {
       setError(
@@ -148,7 +158,7 @@ function ProcessContent() {
           Image Processing &amp; Scale Calibration
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Run YOLO ONNX object detection and OpenCV scale calibration on uploaded parcel photographs.
+          Run Grounding DINO Tiny object detection, Depth Anything V2 metric depth estimation, and OpenCV contour calibration on uploaded parcel photographs.
         </p>
       </div>
 
@@ -178,21 +188,29 @@ function ProcessContent() {
             Retry
           </button>
         </div>
-      ) : drafts.length === 0 ? (
+      ) : drafts.length === 0 && !parcel ? (
         <div className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">
           <Camera className="h-8 w-8 text-slate-400" />
           <p className="mt-2 text-sm font-medium text-slate-700">
-            No uploaded image parcels yet
+            No parcels awaiting image processing
           </p>
           <p className="mt-1 text-sm text-slate-500">
-            Upload a parcel photograph in Register Parcel first.
+            All uploaded parcels have been processed or verified. View historical parcels in Parcel Records or upload a new photograph.
           </p>
-          <Link
-            href="/conveyor-vision/register"
-            className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            Go to Registration
-          </Link>
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
+            <Link
+              href="/conveyor-vision/register"
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              Go to Registration
+            </Link>
+            <Link
+              href="/conveyor-vision/records"
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              View Parcel Records
+            </Link>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -314,7 +332,10 @@ function ProcessContent() {
                       : "border-amber-200 bg-amber-50 text-amber-800"
                   }`}
                 >
-                  {detection.statusMessage}
+                  {detection.statusMessage &&
+                  /yolo|yolov8n/i.test(detection.statusMessage)
+                    ? "Python AI inference service was unavailable when this image was processed. Start vision-service (uvicorn app:app --host 127.0.0.1 --port 8001) and re-run detection, or enter measurements manually."
+                    : detection.statusMessage}
                 </p>
 
                 {detection.warnings && detection.warnings.length > 0 && (

@@ -11,6 +11,7 @@ import {
   Upload,
 } from "lucide-react";
 import ConveyorVisionNav from "@/components/conveyor-vision/ConveyorVisionNav";
+import { TruckRouteStopSelector } from "@/components/conveyor-vision/TruckRouteStopSelector";
 import {
   registerManualParcel,
   uploadParcelImage,
@@ -39,7 +40,9 @@ export default function ConveyorVisionRegisterPage() {
   const [name, setName] = useState("");
   const [category, setCategory] = useState("Standard Box");
   const [trackingNumber, setTrackingNumber] = useState("");
-  const [destination, setDestination] = useState("Hub Intake");
+  const [truckId, setTruckId] = useState("");
+  const [routeId, setRouteId] = useState("");
+  const [routeStopId, setRouteStopId] = useState("");
   const [lengthM, setLengthM] = useState("");
   const [widthM, setWidthM] = useState("");
   const [heightM, setHeightM] = useState("");
@@ -94,6 +97,9 @@ export default function ConveyorVisionRegisterPage() {
     if (!isPositive(widthM)) errs.widthM = "Enter a positive width in m.";
     if (!isPositive(heightM)) errs.heightM = "Enter a positive height in m.";
     if (!isPositive(weightKg)) errs.weightKg = "Enter a positive weight in kg.";
+    if (routeId && !routeStopId) {
+      errs.routeStopId = "Select a destination route stop for the selected route.";
+    }
 
     setManualErrors(errs);
     setManualServerError("");
@@ -106,16 +112,21 @@ export default function ConveyorVisionRegisterPage() {
         category: category.trim(),
         description: description.trim() || undefined,
         trackingNumber: trackingNumber.trim() || undefined,
-        destination: destination.trim() || undefined,
         lengthM: lNum,
         widthM: wNum,
         heightM: hNum,
         weightKg: Number(weightKg),
         fragile,
+        truckId: truckId || null,
+        routeId: routeId || null,
+        routeStopId: routeStopId || null,
       });
       setSavedParcel(created);
       setName("");
       setTrackingNumber("");
+      setTruckId("");
+      setRouteId("");
+      setRouteStopId("");
       setLengthM("");
       setWidthM("");
       setHeightM("");
@@ -280,43 +291,16 @@ export default function ConveyorVisionRegisterPage() {
             Manual Parcel Entry
           </h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <label className="block">
+            <label className="block sm:col-span-2">
               <span className="mb-1 block text-sm font-medium text-slate-700">
-                Parcel Name *
+                Tracking Number (optional)
               </span>
               <input
                 className={inputClass}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Server Rack Unit A"
+                value={trackingNumber}
+                onChange={(e) => setTrackingNumber(e.target.value)}
+                placeholder="Auto-generated if blank"
               />
-              {manualErrors.name && (
-                <span className="mt-1 block text-xs text-red-600">
-                  {manualErrors.name}
-                </span>
-              )}
-            </label>
-
-            <label className="block">
-              <span className="mb-1 block text-sm font-medium text-slate-700">
-                Category *
-              </span>
-              <input
-                className={inputClass}
-                list="cv-categories"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-              />
-              <datalist id="cv-categories">
-                {categories.map((c) => (
-                  <option key={c} value={c} />
-                ))}
-              </datalist>
-              {manualErrors.category && (
-                <span className="mt-1 block text-xs text-red-600">
-                  {manualErrors.category}
-                </span>
-              )}
             </label>
 
             <div className="grid grid-cols-3 gap-3 sm:col-span-2">
@@ -399,29 +383,6 @@ export default function ConveyorVisionRegisterPage() {
               )}
             </label>
 
-            <label className="block">
-              <span className="mb-1 block text-sm font-medium text-slate-700">
-                Tracking Number (optional)
-              </span>
-              <input
-                className={inputClass}
-                value={trackingNumber}
-                onChange={(e) => setTrackingNumber(e.target.value)}
-                placeholder="Auto-generated if blank"
-              />
-            </label>
-
-            <label className="block">
-              <span className="mb-1 block text-sm font-medium text-slate-700">
-                Destination (optional)
-              </span>
-              <input
-                className={inputClass}
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-              />
-            </label>
-
             <label className="flex items-center gap-2 self-end pb-2.5 text-sm text-slate-700">
               <input
                 type="checkbox"
@@ -429,7 +390,64 @@ export default function ConveyorVisionRegisterPage() {
                 onChange={(e) => setFragile(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-300"
               />
-              Fragile handling required
+              Fragile Parcel
+            </label>
+
+            <TruckRouteStopSelector
+              truckId={truckId}
+              routeId={routeId}
+              routeStopId={routeStopId}
+              onChange={(next) => {
+                setTruckId(next.truckId);
+                setRouteId(next.routeId);
+                setRouteStopId(next.routeStopId);
+              }}
+              includeInProgressRoutes={false}
+              inputClass={inputClass}
+            />
+            {manualErrors.routeStopId && (
+              <p className="text-xs text-red-600 sm:col-span-2">
+                {manualErrors.routeStopId}
+              </p>
+            )}
+
+            <label className="block">
+              <span className="mb-1 block text-sm font-medium text-slate-700">
+                Parcel Name *
+              </span>
+              <input
+                className={inputClass}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Server Rack Unit A"
+              />
+              {manualErrors.name && (
+                <span className="mt-1 block text-xs text-red-600">
+                  {manualErrors.name}
+                </span>
+              )}
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block text-sm font-medium text-slate-700">
+                Category *
+              </span>
+              <input
+                className={inputClass}
+                list="cv-categories"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              />
+              <datalist id="cv-categories">
+                {categories.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+              {manualErrors.category && (
+                <span className="mt-1 block text-xs text-red-600">
+                  {manualErrors.category}
+                </span>
+              )}
             </label>
 
             <label className="block sm:col-span-2">

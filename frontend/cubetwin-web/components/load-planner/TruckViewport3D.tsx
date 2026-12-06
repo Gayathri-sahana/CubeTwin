@@ -31,9 +31,8 @@ const STANDARD_COLORS = [
 
 function parcelColor(item: LoadPlanItem): string {
   if (item.fragile) return "#f59e0b";
-  return STANDARD_COLORS[
-    Math.abs(item.deliverySequence) % STANDARD_COLORS.length
-  ];
+  const seq = item.routeStopSequence ?? item.deliverySequence;
+  return STANDARD_COLORS[Math.abs(seq) % STANDARD_COLORS.length];
 }
 
 function SpriteLabel({
@@ -471,8 +470,8 @@ export default function TruckViewport3D({
                   <SpriteLabel
                     text={
                       isSelected
-                        ? `#${item.loadingSequence} · ${item.trackingNumber}`
-                        : `#${item.loadingSequence}`
+                        ? `#${item.loadingSequence} · S${item.routeStopSequence ?? item.deliverySequence} · ${item.trackingNumber}`
+                        : `#${item.loadingSequence} · S${item.routeStopSequence ?? item.deliverySequence}`
                     }
                     position={[cx, labelY, cz]}
                     bgColor={

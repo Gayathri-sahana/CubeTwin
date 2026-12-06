@@ -57,14 +57,30 @@ public class PythonVisionClient : IPythonVisionClient
             cts.CancelAfter(TimeSpan.FromSeconds(2));
             using var response = await _http.GetAsync("health", cts.Token);
             if (!response.IsSuccessStatusCode)
-                return (false, $"AI inference service returned {(int)response.StatusCode}.");
+                return (false, $"Python AI inference service returned HTTP {(int)response.StatusCode}.");
 
-            return (true, "Pretrained AI inference service is online (Grounding DINO + Depth Anything V2 Metric + OpenCV).");
+            var body = await response.Content.ReadAsStringAsync(cts.Token);
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var status = root.TryGetProperty("status", out var statusProp) ? statusProp.GetString() : null;
+            var loadError = root.TryGetProperty("loadError", out var errProp) ? errProp.GetString() : null;
+            var modelsLoaded = root.TryGetProperty("modelsLoaded", out var loadedProp) && loadedProp.ValueKind == JsonValueKind.True;
+            var device = root.TryGetProperty("device", out var devProp) ? devProp.GetString() : null;
+
+            if (!string.IsNullOrWhiteSpace(loadError))
+                return (false, $"Python AI inference service reported a model load error: {loadError}");
+
+            if (!string.Equals(status, "ok", StringComparison.OrdinalIgnoreCase))
+                return (false, $"Python AI inference service reported status '{status ?? "unknown"}'.");
+
+            var deviceSuffix = string.IsNullOrWhiteSpace(device) ? "" : $" on {device}";
+            var loadedSuffix = modelsLoaded ? "models loaded" : "models ready to load on first request";
+            return (true, $"Python AI inference service is online{deviceSuffix} (Grounding DINO Tiny + Depth Anything V2 + OpenCV; {loadedSuffix}).");
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Python vision service health check failed");
-            return (false, $"AI inference service is not running at {_options.InferenceServiceUrl}. Start vision-service or enter measurements manually.");
+            return (false, $"Python AI inference service is unavailable at {_options.InferenceServiceUrl}. Start it with: cd CubeTwin/vision-service && uvicorn app:app --host 127.0.0.1 --port 8001");
         }
     }
 

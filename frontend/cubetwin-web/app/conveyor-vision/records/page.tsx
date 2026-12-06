@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
-  CheckCircle2,
   Eye,
   Loader2,
   Search,
@@ -20,6 +19,7 @@ import {
   getConveyorVisionParcels,
   getParcelImageUrl,
 } from "@/lib/api/conveyor-vision";
+import { getTrucks } from "@/lib/api/trucks";
 import {
   measurementStatuses,
   registrationMethods,
@@ -41,6 +41,26 @@ export default function ConveyorVisionRecordsPage() {
     "All",
   );
   const [viewing, setViewing] = useState<ConveyorVisionParcel | null>(null);
+  const [truckCodeById, setTruckCodeById] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    getTrucks()
+      .then((trucks) => {
+        if (!active) return;
+        const map: Record<string, string> = {};
+        for (const t of trucks) {
+          map[t.id] = t.truckCode;
+        }
+        setTruckCodeById(map);
+      })
+      .catch(() => {
+        // Keep empty lookup map on transient fleet error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function loadRecords() {
     setLoading(true);
@@ -189,12 +209,15 @@ export default function ConveyorVisionRecordsPage() {
                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
                   <th className="py-2 pr-4 font-medium">Tracking #</th>
                   <th className="py-2 pr-4 font-medium">Name &amp; Category</th>
+                  <th className="py-2 pr-4 font-medium">Truck</th>
+                  <th className="py-2 pr-4 font-medium">Route ID</th>
+                  <th className="py-2 pr-4 font-medium">Destination</th>
+                  <th className="py-2 pr-4 font-medium">Stop Sequence</th>
                   <th className="py-2 pr-4 font-medium">Dimensions (m)</th>
-                  <th className="py-2 pr-4 font-medium">Volume</th>
                   <th className="py-2 pr-4 font-medium">Weight</th>
-                  <th className="py-2 pr-4 font-medium">Method</th>
                   <th className="py-2 pr-4 font-medium">Measurement</th>
-                  <th className="py-2 pr-4 font-medium">Load Planner</th>
+                  <th className="py-2 pr-4 font-medium">Method</th>
+                  <th className="py-2 pr-4 font-medium">AI Confidence</th>
                   <th className="py-2 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -209,13 +232,40 @@ export default function ConveyorVisionRecordsPage() {
                       <p className="text-xs text-slate-500">{p.category}</p>
                     </td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {p.truckId ? (truckCodeById[p.truckId] ?? "Assigned") : "Unassigned"}
+                    </td>
+                    <td className="whitespace-nowrap py-3 pr-4">
+                      {p.routeCode ? (
+                        <span className="inline-flex rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                          {p.routeCode}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">Unassigned</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-slate-700">
+                      {p.routeCode ? (
+                        <div>
+                          <p className="font-medium text-slate-900">{p.destination}</p>
+                          {p.routeStopName && (
+                            <p className="text-xs text-slate-500">{p.routeStopName}</p>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">{p.destination || "—"}</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {p.routeStopSequence !== null ? `#${p.routeStopSequence}` : "—"}
+                    </td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
                       {formatDimensionsM(p.lengthM, p.widthM, p.heightM)}
                     </td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
-                      {p.volumeM3.toFixed(4)} m³
-                    </td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
                       {p.weightKg} kg
+                    </td>
+                    <td className="py-3 pr-4">
+                      <MeasurementStatusBadge status={p.measurementStatus} />
                     </td>
                     <td className="py-3 pr-4">
                       <RegistrationMethodBadge
@@ -223,18 +273,10 @@ export default function ConveyorVisionRecordsPage() {
                         aiDetected={p.aiDetected}
                       />
                     </td>
-                    <td className="py-3 pr-4">
-                      <MeasurementStatusBadge status={p.measurementStatus} />
-                    </td>
-                    <td className="py-3 pr-4">
-                      {p.readyForLoadPlanner ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Ready
-                        </span>
-                      ) : (
-                        <span className="text-xs text-slate-400">Pending</span>
-                      )}
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {p.confidenceScore !== null
+                        ? `${Math.round(p.confidenceScore * 100)}%`
+                        : "—"}
                     </td>
                     <td className="py-3 text-right">
                       <div className="flex justify-end gap-2">
@@ -312,6 +354,30 @@ export default function ConveyorVisionRecordsPage() {
                 <dt className="text-slate-500">Category</dt>
                 <dd className="font-medium text-slate-900">
                   {viewing.category}
+                </dd>
+              </div>
+              <div className="flex justify-between py-2.5">
+                <dt className="text-slate-500">Truck</dt>
+                <dd className="font-medium text-slate-900">
+                  {viewing.truckId
+                    ? (truckCodeById[viewing.truckId] ?? "Assigned")
+                    : "Unassigned"}
+                </dd>
+              </div>
+              <div className="flex justify-between py-2.5">
+                <dt className="text-slate-500">Route</dt>
+                <dd className="font-medium text-slate-900">
+                  {viewing.routeCode
+                    ? `${viewing.routeCode}${viewing.routeName ? ` (${viewing.routeName})` : ""}`
+                    : "Unassigned"}
+                </dd>
+              </div>
+              <div className="flex justify-between py-2.5">
+                <dt className="text-slate-500">Destination / Stop</dt>
+                <dd className="font-medium text-slate-900">
+                  {viewing.routeStopSequence !== null
+                    ? `Stop #${viewing.routeStopSequence} — ${viewing.destination}`
+                    : viewing.destination || "—"}
                 </dd>
               </div>
               <div className="flex justify-between py-2.5">

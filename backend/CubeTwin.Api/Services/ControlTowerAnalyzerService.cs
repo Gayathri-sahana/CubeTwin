@@ -23,6 +23,11 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
         public const string TruckCapacityRisk = "TRUCK_CAPACITY_RISK";
         public const string TruckMaintenanceConflict = "TRUCK_MAINTENANCE_CONFLICT";
         public const string StaleLoadingPlan = "STALE_LOADING_PLAN";
+        public const string ActiveRouteWithUnplacedParcels = "ACTIVE_ROUTE_WITH_UNPLACED_PARCELS";
+        public const string RouteLoadingPlanMismatch = "ROUTE_LOADING_PLAN_MISMATCH";
+        public const string RouteStopSequenceBlock = "ROUTE_STOP_SEQUENCE_BLOCK";
+        public const string RouteExecutionRisk = "ROUTE_EXECUTION_RISK";
+        public const string ActiveOperationalAlert = "ACTIVE_OPERATIONAL_ALERT";
     }
 
     private readonly CubeTwinDbContext _db;
@@ -44,8 +49,22 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
     {
         var parcels = await _db.Parcels.AsNoTracking().ToListAsync(ct);
         var trucks = await _db.Trucks.AsNoTracking().ToListAsync(ct);
-        var loadingPlans = await _db.LoadingPlans.AsNoTracking().Include(lp => lp.Items).ToListAsync(ct);
-        return new ControlTowerOperationalSnapshot(parcels, trucks, loadingPlans);
+        var loadingPlans = await _db.LoadingPlans
+            .AsNoTracking()
+            .Include(lp => lp.Items)
+            .ToListAsync(ct);
+        var routes = await _db.Routes
+            .AsNoTracking()
+            .Include(r => r.Stops)
+            .ThenInclude(s => s.StopParcels)
+            .AsSplitQuery()
+            .ToListAsync(ct);
+        var activeAlerts = await _db.Alerts
+            .AsNoTracking()
+            .Where(a => a.Status != AlertStatus.Resolved && a.Status != AlertStatus.Dismissed)
+            .OrderByDescending(a => a.CreatedAt)
+            .ToListAsync(ct);
+        return new ControlTowerOperationalSnapshot(parcels, trucks, loadingPlans, routes, activeAlerts);
     }
 
     public async Task<ControlTowerAnalysisResult> AnalyzeAsync(
@@ -69,6 +88,20 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
             .Include(lp => lp.Items)
             .ToListAsync(ct);
 
+        var routes = await _db.Routes
+            .AsNoTracking()
+            .Include(r => r.Stops)
+            .ThenInclude(s => s.StopParcels)
+            .AsSplitQuery()
+            .ToListAsync(ct);
+
+        var activeAlerts = await _db.Alerts
+            .AsNoTracking()
+            .Where(a => a.Status != AlertStatus.Resolved && a.Status != AlertStatus.Dismissed)
+            .OrderByDescending(a => a.CreatedAt)
+            .ToListAsync(ct);
+
+        var parcelsById = parcels.ToDictionary(p => p.Id);
         var trucksById = trucks.ToDictionary(t => t.Id);
 
         var exceptions = new List<ControlTowerExceptionDto>();
@@ -88,6 +121,8 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
         EvaluateParcelRules(parcels, nowUtc, AddException);
         EvaluateTruckRules(trucks, parcels, loadingPlans, nowUtc, AddException);
         EvaluateLoadingPlanRules(loadingPlans, trucksById, nowUtc, AddException);
+        EvaluateRouteRules(routes, parcelsById, trucksById, loadingPlans, nowUtc, AddException);
+        EvaluateAlertCorrelation(activeAlerts, exceptions, nowUtc, AddException);
 
         var ordered = exceptions
             .OrderBy(e => e.Severity)
@@ -362,6 +397,309 @@ public class ControlTowerAnalyzerService : IControlTowerAnalyzerService
                     });
                 }
             }
+        }
+    }
+
+    private static void EvaluateRouteRules(
+        List<CubeTwin.Api.Models.Route> routes,
+        Dictionary<Guid, Parcel> parcelsById,
+        Dictionary<Guid, Truck> trucksById,
+        List<LoadingPlan> loadingPlans,
+        DateTime nowUtc,
+        Action<ControlTowerExceptionDto> emit)
+    {
+        var activeConfirmedOrDispatchedPlans = loadingPlans
+            .Where(lp => lp.Status is LoadingPlanStatus.Confirmed or LoadingPlanStatus.Dispatched)
+            .ToList();
+
+        foreach (var route in routes)
+        {
+            var routeCode = string.IsNullOrWhiteSpace(route.RouteCode)
+                ? route.Id.ToString()[..8]
+                : route.RouteCode;
+            var truckCode = trucksById.TryGetValue(route.TruckId, out var truck) && !string.IsNullOrWhiteSpace(truck.TruckCode)
+                ? truck.TruckCode
+                : route.TruckId.ToString()[..8];
+
+            var orderedStops = (route.Stops ?? [])
+                .OrderBy(s => s.SequenceNumber)
+                .ToList();
+
+            if (route.Status is RouteStatus.Planned or RouteStatus.InProgress)
+            {
+                // 1. ACTIVE_ROUTE_WITH_UNPLACED_PARCELS (exclude Completed/Skipped stops and Delivered parcels)
+                var validRoutePlans = activeConfirmedOrDispatchedPlans
+                    .Where(lp => lp.TruckId == route.TruckId && (lp.RouteId == null || lp.RouteId == route.Id))
+                    .ToList();
+                var placedParcelIds = validRoutePlans
+                    .SelectMany(lp => lp.Items ?? [])
+                    .Where(i => i.IsPlaced)
+                    .Select(i => i.ParcelId)
+                    .ToHashSet();
+
+                var unplacedRouteParcels = new List<string>();
+                foreach (var stop in orderedStops.Where(s => s.Status is RouteStopStatus.Pending or RouteStopStatus.Arrived))
+                {
+                    foreach (var sp in stop.StopParcels ?? [])
+                    {
+                        if (!parcelsById.TryGetValue(sp.ParcelId, out var parcel))
+                            continue;
+                        if (parcel.Status == ParcelStatus.Delivered)
+                            continue;
+                        if (!placedParcelIds.Contains(sp.ParcelId))
+                        {
+                            unplacedRouteParcels.Add($"{parcel.TrackingNumber} (Stop #{stop.SequenceNumber})");
+                        }
+                    }
+                }
+
+                if (unplacedRouteParcels.Count > 0)
+                {
+                    emit(new ControlTowerExceptionDto
+                    {
+                        RuleCode = RuleCodes.ActiveRouteWithUnplacedParcels,
+                        Severity = route.Status == RouteStatus.InProgress
+                            ? ControlTowerSeverity.High
+                            : ControlTowerSeverity.Warning,
+                        Category = "Route Operations",
+                        EntityType = "Route",
+                        EntityId = route.Id,
+                        EntityDisplayName = routeCode,
+                        Summary = $"Active {route.Status} route {routeCode} ({truckCode}) has {unplacedRouteParcels.Count} parcel(s) not placed in a Confirmed/Dispatched loading plan.",
+                        RootCause = $"Open stops on route {routeCode} contain unplaced non-delivered parcels: {string.Join(", ", unplacedRouteParcels.Take(5))}.",
+                        RecommendedAction = "Generate and confirm a route-aware 3D loading plan in 3D Load Planner.",
+                        DetectedAtUtc = nowUtc,
+                        RelatedModule = "Fleet & Routes",
+                        RelatedRoute = "/routes"
+                    });
+                }
+
+                // 2. ROUTE_LOADING_PLAN_MISMATCH (only Confirmed/Dispatched plans explicitly linked to this RouteId)
+                var routeParcelSet = orderedStops
+                    .SelectMany(s => s.StopParcels ?? [])
+                    .Select(sp => sp.ParcelId)
+                    .ToHashSet();
+
+                var linkedActivePlans = activeConfirmedOrDispatchedPlans
+                    .Where(lp => lp.RouteId == route.Id)
+                    .ToList();
+
+                var mismatchDetails = new List<string>();
+                var hasTruckMismatch = false;
+                foreach (var lp in linkedActivePlans)
+                {
+                    if (lp.TruckId != route.TruckId)
+                    {
+                        hasTruckMismatch = true;
+                        var planTruckCode = trucksById.TryGetValue(lp.TruckId, out var pt) ? pt.TruckCode : lp.TruckId.ToString()[..8];
+                        mismatchDetails.Add($"Plan {lp.PlanCode} targets truck {planTruckCode} instead of route truck {truckCode}");
+                    }
+
+                    if (orderedStops.Count > 0)
+                    {
+                        var offRouteCount = (lp.Items ?? [])
+                            .Count(i => i.IsPlaced && !routeParcelSet.Contains(i.ParcelId));
+                        if (offRouteCount > 0)
+                        {
+                            mismatchDetails.Add($"Plan {lp.PlanCode} places {offRouteCount} parcel(s) not assigned to route {routeCode}");
+                        }
+                    }
+                }
+
+                if (mismatchDetails.Count > 0)
+                {
+                    emit(new ControlTowerExceptionDto
+                    {
+                        RuleCode = RuleCodes.RouteLoadingPlanMismatch,
+                        Severity = hasTruckMismatch ? ControlTowerSeverity.Critical : ControlTowerSeverity.High,
+                        Category = "Route Operations",
+                        EntityType = "Route",
+                        EntityId = route.Id,
+                        EntityDisplayName = routeCode,
+                        Summary = $"Route {routeCode} has loading plan mismatch(es): {string.Join("; ", mismatchDetails)}.",
+                        RootCause = string.Join("; ", mismatchDetails) + ".",
+                        RecommendedAction = "Review route-to-truck and loading plan parcel assignments in 3D Load Planner and Fleet & Routes.",
+                        DetectedAtUtc = nowUtc,
+                        RelatedModule = "3D Load Planner",
+                        RelatedRoute = "/load-planner"
+                    });
+                }
+
+                // 3. ROUTE_STOP_SEQUENCE_BLOCK (preceding stops must be Completed or Skipped)
+                RouteStop? firstPending = null;
+                RouteStop? blockedByLater = null;
+                foreach (var stop in orderedStops)
+                {
+                    if (stop.Status == RouteStopStatus.Pending && firstPending is null)
+                    {
+                        firstPending = stop;
+                    }
+                    else if (firstPending is not null && stop.Status is RouteStopStatus.Arrived or RouteStopStatus.Completed)
+                    {
+                        blockedByLater = stop;
+                        break;
+                    }
+                }
+
+                if (firstPending is not null && blockedByLater is not null)
+                {
+                    emit(new ControlTowerExceptionDto
+                    {
+                        RuleCode = RuleCodes.RouteStopSequenceBlock,
+                        Severity = blockedByLater.Status == RouteStopStatus.Completed
+                            ? ControlTowerSeverity.High
+                            : ControlTowerSeverity.Warning,
+                        Category = "Route Operations",
+                        EntityType = "Route",
+                        EntityId = route.Id,
+                        EntityDisplayName = routeCode,
+                        Summary = $"Route {routeCode} stop #{blockedByLater.SequenceNumber} ({blockedByLater.StopName}) is {blockedByLater.Status} while preceding stop #{firstPending.SequenceNumber} ({firstPending.StopName}) is still Pending.",
+                        RootCause = $"Stop #{firstPending.SequenceNumber} has not been Completed or explicitly Skipped before stop #{blockedByLater.SequenceNumber} progressed to {blockedByLater.Status}.",
+                        RecommendedAction = "Complete or explicitly skip preceding pending stops in Fleet & Routes before advancing later stops.",
+                        DetectedAtUtc = nowUtc,
+                        RelatedModule = "Fleet & Routes",
+                        RelatedRoute = "/routes"
+                    });
+                }
+            }
+
+            // 4. ROUTE_EXECUTION_RISK (status vs stop/parcel execution inconsistencies)
+            if (route.Status == RouteStatus.Planned)
+            {
+                var progressedStops = orderedStops
+                    .Where(s => s.Status is RouteStopStatus.Arrived or RouteStopStatus.Completed or RouteStopStatus.Skipped)
+                    .ToList();
+                if (progressedStops.Count > 0)
+                {
+                    emit(new ControlTowerExceptionDto
+                    {
+                        RuleCode = RuleCodes.RouteExecutionRisk,
+                        Severity = ControlTowerSeverity.Warning,
+                        Category = "Route Operations",
+                        EntityType = "Route",
+                        EntityId = route.Id,
+                        EntityDisplayName = routeCode,
+                        Summary = $"Planned route {routeCode} already has {progressedStops.Count} stop(s) in Arrived/Completed/Skipped state.",
+                        RootCause = $"Route {routeCode} status is still Planned, but stop progression has already begun.",
+                        RecommendedAction = "Dispatch the route to InProgress or verify stop statuses in Fleet & Routes.",
+                        DetectedAtUtc = nowUtc,
+                        RelatedModule = "Fleet & Routes",
+                        RelatedRoute = "/routes"
+                    });
+                }
+            }
+            else if (route.Status == RouteStatus.InProgress)
+            {
+                if (orderedStops.Count == 0 || orderedStops.All(s => s.Status is RouteStopStatus.Completed or RouteStopStatus.Skipped))
+                {
+                    emit(new ControlTowerExceptionDto
+                    {
+                        RuleCode = RuleCodes.RouteExecutionRisk,
+                        Severity = ControlTowerSeverity.High,
+                        Category = "Route Operations",
+                        EntityType = "Route",
+                        EntityId = route.Id,
+                        EntityDisplayName = routeCode,
+                        Summary = orderedStops.Count == 0
+                            ? $"InProgress route {routeCode} has no route stops."
+                            : $"InProgress route {routeCode} has all {orderedStops.Count} stop(s) Completed or Skipped, but route is not marked Completed.",
+                        RootCause = orderedStops.Count == 0
+                            ? $"Route {routeCode} is InProgress with 0 stops."
+                            : $"All stops on InProgress route {routeCode} are finished.",
+                        RecommendedAction = "Review and complete the route in Fleet & Routes.",
+                        DetectedAtUtc = nowUtc,
+                        RelatedModule = "Fleet & Routes",
+                        RelatedRoute = "/routes"
+                    });
+                }
+            }
+            else if (route.Status == RouteStatus.Completed)
+            {
+                var openStops = orderedStops
+                    .Count(s => s.Status is RouteStopStatus.Pending or RouteStopStatus.Arrived);
+                var undeliveredParcels = orderedStops
+                    .SelectMany(s => s.StopParcels ?? [])
+                    .Count(sp => parcelsById.TryGetValue(sp.ParcelId, out var p) && p.Status != ParcelStatus.Delivered);
+
+                if (openStops > 0 || undeliveredParcels > 0)
+                {
+                    emit(new ControlTowerExceptionDto
+                    {
+                        RuleCode = RuleCodes.RouteExecutionRisk,
+                        Severity = ControlTowerSeverity.High,
+                        Category = "Route Operations",
+                        EntityType = "Route",
+                        EntityId = route.Id,
+                        EntityDisplayName = routeCode,
+                        Summary = $"Completed route {routeCode} still has {openStops} open stop(s) and {undeliveredParcels} non-delivered parcel(s).",
+                        RootCause = $"Route {routeCode} is marked Completed while open stops or non-delivered parcels remain linked.",
+                        RecommendedAction = "Audit stop completion and parcel delivery statuses in Fleet & Routes and Parcel Management.",
+                        DetectedAtUtc = nowUtc,
+                        RelatedModule = "Fleet & Routes",
+                        RelatedRoute = "/routes"
+                    });
+                }
+            }
+        }
+    }
+
+    private static void EvaluateAlertCorrelation(
+        List<Alert> activeAlerts,
+        List<ControlTowerExceptionDto> existingExceptions,
+        DateTime nowUtc,
+        Action<ControlTowerExceptionDto> emit)
+    {
+        foreach (var alert in activeAlerts)
+        {
+            var correlated = existingExceptions.FirstOrDefault(e =>
+                (alert.ParcelId.HasValue && e.EntityType == "Parcel" && e.EntityId == alert.ParcelId.Value) ||
+                (alert.TruckId.HasValue && e.EntityType == "Truck" && e.EntityId == alert.TruckId.Value) ||
+                (alert.RouteId.HasValue && e.EntityType == "Route" && e.EntityId == alert.RouteId.Value));
+
+            var alertTag = $"[Active Alert {alert.AlertCode} | {alert.Severity} | {alert.Status} | {alert.Category}/{alert.AlertType}]";
+            if (correlated is not null)
+            {
+                if (!correlated.RootCause.Contains(alert.AlertCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    correlated.RootCause = $"{correlated.RootCause} Correlated {alertTag}: {alert.Title}.";
+                }
+                continue;
+            }
+
+            var entityParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(alert.ParcelTrackingNumberSnapshot))
+                entityParts.Add($"Parcel {alert.ParcelTrackingNumberSnapshot}");
+            if (!string.IsNullOrWhiteSpace(alert.TruckCodeSnapshot))
+                entityParts.Add($"Truck {alert.TruckCodeSnapshot}");
+            if (!string.IsNullOrWhiteSpace(alert.RouteCodeSnapshot))
+                entityParts.Add($"Route {alert.RouteCodeSnapshot}");
+            if (!string.IsNullOrWhiteSpace(alert.RouteStopNameSnapshot))
+                entityParts.Add($"Stop {alert.RouteStopNameSnapshot}");
+
+            var contextText = entityParts.Count > 0 ? $" ({string.Join(", ", entityParts)})" : string.Empty;
+            var severity = alert.Severity switch
+            {
+                AlertSeverity.Critical => ControlTowerSeverity.Critical,
+                AlertSeverity.High => ControlTowerSeverity.High,
+                AlertSeverity.Medium => ControlTowerSeverity.Warning,
+                _ => ControlTowerSeverity.Info
+            };
+
+            emit(new ControlTowerExceptionDto
+            {
+                RuleCode = RuleCodes.ActiveOperationalAlert,
+                Severity = severity,
+                Category = alert.Category.ToString(),
+                EntityType = "Alert",
+                EntityId = alert.Id,
+                EntityDisplayName = alert.AlertCode,
+                Summary = $"{alert.Title}{contextText} [{alert.Status}]",
+                RootCause = $"{alertTag} {alert.Message}",
+                RecommendedAction = "Review and manage this active alert in Operational Alerts.",
+                DetectedAtUtc = alert.CreatedAt.UtcDateTime,
+                RelatedModule = "Operational Alerts",
+                RelatedRoute = $"/alerts/{alert.Id}"
+            });
         }
     }
 

@@ -53,3 +53,25 @@ export function HealthStatusBadge({ status }: { status: string }) {
     </span>
   );
 }
+
+const entityTypeStyles: Record<string, string> = {
+  Route: "border-indigo-200 bg-indigo-50 text-indigo-700",
+  Alert: "border-rose-200 bg-rose-50 text-rose-700",
+  Truck: "border-sky-200 bg-sky-50 text-sky-700",
+  LoadingPlan: "border-violet-200 bg-violet-50 text-violet-700",
+  Parcel: "border-slate-200 bg-slate-100 text-slate-700",
+};
+
+export function EntityTypeBadge({ entityType }: { entityType: string }) {
+  const style =
+    entityTypeStyles[entityType] ??
+    "border-slate-200 bg-slate-100 text-slate-700";
+  const label = entityType === "LoadingPlan" ? "Loading Plan" : entityType;
+  return (
+    <span
+      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${style}`}
+    >
+      {label}
+    </span>
+  );
+}

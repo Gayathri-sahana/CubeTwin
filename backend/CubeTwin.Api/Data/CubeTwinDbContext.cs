@@ -20,6 +20,8 @@ public class CubeTwinDbContext : DbContext
     public DbSet<AlertNotification> AlertNotifications => Set<AlertNotification>();
     public DbSet<LoadingPlan> LoadingPlans => Set<LoadingPlan>();
     public DbSet<LoadingPlanItem> LoadingPlanItems => Set<LoadingPlanItem>();
+    public DbSet<Driver> Drivers => Set<Driver>();
+    public DbSet<DriverAssignment> DriverAssignments => Set<DriverAssignment>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -298,10 +300,17 @@ public class CubeTwinDbContext : DbContext
             entity.Property(lp => lp.CreatedAtUtc).HasDefaultValueSql("NOW()");
             entity.Property(lp => lp.UpdatedAtUtc).HasDefaultValueSql("NOW()");
 
+            entity.HasIndex(lp => lp.RouteId);
+
             entity.HasOne(lp => lp.Truck)
                 .WithMany()
                 .HasForeignKey(lp => lp.TruckId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(lp => lp.Route)
+                .WithMany()
+                .HasForeignKey(lp => lp.RouteId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<LoadingPlanItem>(entity =>
@@ -311,6 +320,7 @@ public class CubeTwinDbContext : DbContext
 
             entity.HasIndex(i => new { i.LoadingPlanId, i.ParcelId }).IsUnique();
 
+            entity.Property(i => i.RouteStopName).HasMaxLength(100);
             entity.Property(i => i.UnplacedReason).HasMaxLength(100);
             entity.Property(i => i.PositionXM).HasPrecision(12, 5);
             entity.Property(i => i.PositionYM).HasPrecision(12, 5);
@@ -327,6 +337,56 @@ public class CubeTwinDbContext : DbContext
             entity.HasOne(i => i.Parcel)
                 .WithMany()
                 .HasForeignKey(i => i.ParcelId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Driver>(entity =>
+        {
+            entity.ToTable("drivers");
+            entity.HasKey(d => d.Id);
+
+            entity.Property(d => d.DriverCode).IsRequired().HasMaxLength(20);
+            entity.Property(d => d.FullName).IsRequired().HasMaxLength(120);
+            entity.Property(d => d.PhoneNumber).HasMaxLength(32);
+            entity.Property(d => d.DrivingLicenceNumber).HasMaxLength(64);
+            entity.Property(d => d.IsActive).HasDefaultValue(true);
+            entity.Property(d => d.CreatedAtUtc).HasDefaultValueSql("NOW()");
+            entity.Property(d => d.UpdatedAtUtc).HasDefaultValueSql("NOW()");
+
+            entity.HasIndex(d => d.DriverCode).IsUnique();
+            entity.HasIndex(d => d.IsActive);
+        });
+
+        modelBuilder.Entity<DriverAssignment>(entity =>
+        {
+            entity.ToTable("driver_assignments");
+            entity.HasKey(a => a.Id);
+
+            entity.Property(a => a.AssignedAtUtc).HasDefaultValueSql("NOW()");
+            entity.Property(a => a.IsActive).HasDefaultValue(true);
+            entity.Property(a => a.CreatedAtUtc).HasDefaultValueSql("NOW()");
+            entity.Property(a => a.UpdatedAtUtc).HasDefaultValueSql("NOW()");
+
+            entity.HasIndex(a => a.DriverId)
+                .IsUnique()
+                .HasFilter("\"IsActive\" = true")
+                .HasDatabaseName("IX_driver_assignments_ActiveDriverId");
+
+            entity.HasIndex(a => a.TruckId)
+                .IsUnique()
+                .HasFilter("\"IsActive\" = true")
+                .HasDatabaseName("IX_driver_assignments_ActiveTruckId");
+
+            entity.HasIndex(a => a.AssignedAtUtc);
+
+            entity.HasOne(a => a.Driver)
+                .WithMany(d => d.Assignments)
+                .HasForeignKey(a => a.DriverId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(a => a.Truck)
+                .WithMany()
+                .HasForeignKey(a => a.TruckId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

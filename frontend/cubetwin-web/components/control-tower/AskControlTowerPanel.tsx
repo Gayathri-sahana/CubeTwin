@@ -146,11 +146,16 @@ export default function AskControlTowerPanel() {
 
               {turn.meta && (
                 <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2 text-xs">
-                  <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                    {turn.meta.isLlmGenerated
-                      ? `${turn.meta.provider} · ${turn.meta.model}`
-                      : "Deterministic Fallback"}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                      {turn.meta.isLlmGenerated
+                        ? `${turn.meta.provider} · ${turn.meta.model}`
+                        : "Deterministic Fallback"}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Advisory only — no operational changes were executed
+                    </span>
+                  </div>
 
                   {turn.meta.supportingFacts.length > 0 && (
                     <div>

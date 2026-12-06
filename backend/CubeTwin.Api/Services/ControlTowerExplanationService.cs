@@ -60,6 +60,26 @@ public class ControlTowerExplanationService : IControlTowerExplanationService
                 EnrichStaleLoadingPlan(exception, entityLabel, context);
                 break;
 
+            case ControlTowerAnalyzerService.RuleCodes.ActiveRouteWithUnplacedParcels:
+                EnrichActiveRouteWithUnplacedParcels(exception, entityLabel);
+                break;
+
+            case ControlTowerAnalyzerService.RuleCodes.RouteLoadingPlanMismatch:
+                EnrichRouteLoadingPlanMismatch(exception, entityLabel);
+                break;
+
+            case ControlTowerAnalyzerService.RuleCodes.RouteStopSequenceBlock:
+                EnrichRouteStopSequenceBlock(exception, entityLabel);
+                break;
+
+            case ControlTowerAnalyzerService.RuleCodes.RouteExecutionRisk:
+                EnrichRouteExecutionRisk(exception, entityLabel);
+                break;
+
+            case ControlTowerAnalyzerService.RuleCodes.ActiveOperationalAlert:
+                EnrichActiveOperationalAlert(exception, entityLabel);
+                break;
+
             default:
                 if (string.IsNullOrWhiteSpace(exception.ImpactAssessment))
                 {
@@ -323,6 +343,112 @@ public class ControlTowerExplanationService : IControlTowerExplanationService
                 Title = "Review plan in 3D Load Planner",
                 Description = $"Open {label} in 3D Load Planner to confirm, update, or delete the stale draft.",
                 Route = "/load-planner",
+                IsAdvisory = true
+            }
+        ];
+    }
+
+    private static void EnrichActiveRouteWithUnplacedParcels(ControlTowerExceptionDto ex, string label)
+    {
+        ex.ImpactAssessment =
+            $"Confirmed fact: Active route {label} has non-delivered parcels on open stops that are not placed in a Confirmed or Dispatched loading plan. " +
+            "Potential impact: route dispatch or LIFO unloading order may be incomplete until these parcels are packed.";
+        ex.RecommendedActions =
+        [
+            new ControlTowerActionDto
+            {
+                Title = "Plan route cargo in 3D Load Planner",
+                Description = $"Generate and confirm a route-aware LIFO loading plan for route {label}.",
+                Route = "/load-planner",
+                IsAdvisory = true
+            },
+            new ControlTowerActionDto
+            {
+                Title = "Inspect route stops",
+                Description = $"Verify stop and parcel assignments for route {label} in Fleet & Routes.",
+                Route = "/routes",
+                IsAdvisory = true
+            }
+        ];
+    }
+
+    private static void EnrichRouteLoadingPlanMismatch(ControlTowerExceptionDto ex, string label)
+    {
+        ex.ImpactAssessment =
+            $"Confirmed fact: Route {label} is linked to a Confirmed/Dispatched loading plan whose truck or placed parcels conflict with the route definition. " +
+            "Potential impact: truck dispatch or stop unloading sequence may fail validation or misroute cargo.";
+        ex.RecommendedActions =
+        [
+            new ControlTowerActionDto
+            {
+                Title = "Reconcile loading plan in 3D Load Planner",
+                Description = $"Verify truck and parcel assignments for plans linked to route {label}.",
+                Route = "/load-planner",
+                IsAdvisory = true
+            },
+            new ControlTowerActionDto
+            {
+                Title = "Review route in Fleet & Routes",
+                Description = $"Check the assigned truck and stops for route {label}.",
+                Route = "/routes",
+                IsAdvisory = true
+            }
+        ];
+    }
+
+    private static void EnrichRouteStopSequenceBlock(ControlTowerExceptionDto ex, string label)
+    {
+        ex.ImpactAssessment =
+            $"Confirmed fact: Stop progression on route {label} bypassed an earlier Pending stop that was neither Completed nor explicitly Skipped. " +
+            "Potential impact: physical LIFO unloading order and delivery sequence tracking may be out of sync.";
+        ex.RecommendedActions =
+        [
+            new ControlTowerActionDto
+            {
+                Title = "Resolve stop sequence in Fleet & Routes",
+                Description = $"Complete or explicitly skip preceding pending stops on route {label}.",
+                Route = "/routes",
+                IsAdvisory = true
+            }
+        ];
+    }
+
+    private static void EnrichRouteExecutionRisk(ControlTowerExceptionDto ex, string label)
+    {
+        ex.ImpactAssessment =
+            $"Confirmed fact: Route {label} exhibits a status mismatch between route state, stop statuses, and parcel delivery progress. " +
+            "Potential impact: fleet availability or delivery reporting may be inaccurate until reconciled.";
+        ex.RecommendedActions =
+        [
+            new ControlTowerActionDto
+            {
+                Title = "Inspect route execution in Fleet & Routes",
+                Description = $"Review route and stop statuses for {label}.",
+                Route = "/routes",
+                IsAdvisory = true
+            },
+            new ControlTowerActionDto
+            {
+                Title = "Check parcel delivery statuses",
+                Description = "Verify parcel statuses in Parcel Management.",
+                Route = "/parcels",
+                IsAdvisory = true
+            }
+        ];
+    }
+
+    private static void EnrichActiveOperationalAlert(ControlTowerExceptionDto ex, string label)
+    {
+        ex.ImpactAssessment =
+            $"Confirmed fact: Persistent operational alert {label} remains active ({ex.Summary}). " +
+            "Potential impact: unresolved operational alerts may block downstream loading or delivery workflows.";
+        ex.RecommendedActions =
+        [
+            new ControlTowerActionDto
+            {
+                Title = "Open alert details",
+                Description = $"Acknowledge, investigate, or resolve alert {label} in Operational Alerts.",
+                Route = string.IsNullOrWhiteSpace(ex.RelatedRoute) ? "/alerts" : ex.RelatedRoute,
                 IsAdvisory = true
             }
         ];

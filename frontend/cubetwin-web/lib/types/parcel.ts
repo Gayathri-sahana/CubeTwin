@@ -21,7 +21,22 @@ export type Parcel = {
   fragile: boolean;
   status: ParcelStatus;
   truckId: string | null; // null = unassigned
+  routeId?: string | null;
+  routeCode?: string | null;
+  routeName?: string | null;
+  routeStopId?: string | null;
+  routeStopSequence?: number | null;
+  routeStopName?: string | null;
 };
 
 // Data sent to the API when creating or updating a parcel (no id).
-export type ParcelInput = Omit<Parcel, "id">;
+export type ParcelInput = Omit<
+  Parcel,
+  | "id"
+  | "routeCode"
+  | "routeName"
+  | "routeStopSequence"
+  | "routeStopName"
+> & {
+  syncRouteAssignment?: boolean;
+};

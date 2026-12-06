@@ -46,9 +46,10 @@ export default function PlacementManifest({
               </dd>
             </div>
             <div>
-              <dt className="text-slate-500">Delivery Sequence</dt>
+              <dt className="text-slate-500">Delivery Stop</dt>
               <dd className="font-medium text-slate-900">
-                Stop #{selectedParcel.deliverySequence}
+                Stop #{selectedParcel.routeStopSequence ?? selectedParcel.deliverySequence}
+                {selectedParcel.routeStopName ? ` · ${selectedParcel.routeStopName}` : ""}
               </dd>
             </div>
             <div>
@@ -80,9 +81,16 @@ export default function PlacementManifest({
       )}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          Placed Parcels ({plan.placedParcels.length})
+        <h3 className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-900">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            Placed Parcels ({plan.placedParcels.length})
+          </span>
+          {plan.routeCode && (
+            <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
+              Route LIFO: {plan.routeCode}
+            </span>
+          )}
         </h3>
 
         {plan.placedParcels.length === 0 ? (
@@ -124,7 +132,8 @@ export default function PlacementManifest({
                         )}
                       </td>
                       <td className="py-2.5 pr-3 text-slate-700">
-                        {item.deliverySequence}
+                        Stop #{item.routeStopSequence ?? item.deliverySequence}
+                        {item.routeStopName ? ` (${item.routeStopName})` : ""}
                       </td>
                       <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
                         {selected ? item.orientedLengthM : Number(item.orientedLengthM.toFixed(4))} ×{" "}

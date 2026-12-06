@@ -11,6 +11,7 @@ import type {
   ControlTowerException,
   ControlTowerLlmInsight,
 } from "@/lib/types/control-tower";
+import { formatEntityTypeLabel } from "@/lib/utils/control-tower-filters";
 
 type AiInsightsPanelProps = {
   insight: ControlTowerLlmInsight | null;
@@ -165,7 +166,7 @@ export default function AiInsightsPanel({
                 {insight.referencedExceptions.map((ref) => {
                   const matched = exceptionMap.get(ref.exceptionId);
                   const display = matched
-                    ? `${matched.entityDisplayName} · ${ref.ruleCode}`
+                    ? `${matched.entityDisplayName} (${formatEntityTypeLabel(matched.entityType)}) · ${ref.ruleCode}`
                     : `${ref.ruleCode} (${ref.entityId.slice(0, 8)})`;
                   return (
                     <button

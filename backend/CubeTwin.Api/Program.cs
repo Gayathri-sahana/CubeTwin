@@ -27,6 +27,7 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddDbContext<CubeTwinDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddScoped<IAlertService, AlertService>();
+builder.Services.AddScoped<IDriverService, DriverService>();
 
 // Conveyor Vision services (image storage, OpenCV processing, ONNX inference, calibration, registration).
 builder.Services.Configure<ConveyorVisionOptions>(
@@ -38,6 +39,7 @@ builder.Services.AddSingleton<IScaleCalibrationService, ScaleCalibrationService>
 builder.Services.AddHttpClient<IPythonVisionClient, PythonVisionClient>();
 builder.Services.AddSingleton<ILoadPackingService, ExtremePointPackingService>();
 builder.Services.AddScoped<ILoadPlanService, LoadPlanService>();
+builder.Services.AddScoped<IReportAnalyticsService, ReportAnalyticsService>();
 builder.Services.AddScoped<IParcelDimensionService, ParcelDimensionService>();
 builder.Services.AddScoped<IParcelDetectionService, ParcelDetectionService>();
 builder.Services.AddScoped<IParcelRegistrationService, ParcelRegistrationService>();

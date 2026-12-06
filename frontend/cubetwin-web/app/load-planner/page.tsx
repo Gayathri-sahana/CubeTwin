@@ -22,11 +22,17 @@ import {
   getLoadPlans,
 } from "@/lib/api/load-plans";
 import { getTrucks } from "@/lib/api/trucks";
+import { getRoute, getRoutes } from "@/lib/api/routes";
 import { getLoadPlannerReadyParcels } from "@/lib/api/conveyor-vision";
 import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import type { LoadPlan, LoadPlanItem } from "@/lib/types/load-plan";
 import type { Parcel } from "@/lib/types/parcel";
+import type { RouteDetail, RouteSummary } from "@/lib/types/route";
 import type { Truck } from "@/lib/types/truck";
+import {
+  filterEligibleParcelsForSession,
+  isParcelEligibleForTruck,
+} from "@/lib/utils/load-planner-filters";
 import { formatDimensionsM } from "@/lib/utils/units";
 
 const TruckViewport3D = dynamic(
@@ -43,10 +49,13 @@ const TruckViewport3D = dynamic(
 
 export default function LoadPlannerPage() {
   const [trucks, setTrucks] = useState<Truck[]>([]);
+  const [routes, setRoutes] = useState<RouteSummary[]>([]);
   const [eligibleParcels, setEligibleParcels] = useState<Parcel[]>([]);
   const [savedPlans, setSavedPlans] = useState<LoadPlan[]>([]);
 
   const [selectedTruckId, setSelectedTruckId] = useState("");
+  const [selectedRouteId, setSelectedRouteId] = useState("");
+  const [selectedRouteDetail, setSelectedRouteDetail] = useState<RouteDetail | null>(null);
   const [selectedParcelIds, setSelectedParcelIds] = useState<string[]>([]);
   const [activePlan, setActivePlan] = useState<LoadPlan | null>(null);
   const [selectedParcel, setSelectedParcel] = useState<LoadPlanItem | null>(
@@ -59,14 +68,16 @@ export default function LoadPlannerPage() {
   const [success, setSuccess] = useState("");
 
   async function refreshData(preserveSelection = true) {
-    const [truckList, readyList, planList] = await Promise.all([
+    const [truckList, readyList, planList, routeList] = await Promise.all([
       getTrucks(),
       getLoadPlannerReadyParcels(),
       getLoadPlans(),
+      getRoutes(),
     ]);
     setTrucks(truckList);
     setEligibleParcels(readyList);
     setSavedPlans(planList);
+    setRoutes(routeList);
 
     if (!preserveSelection || !selectedTruckId) {
       const firstAvailable =
@@ -91,8 +102,9 @@ export default function LoadPlannerPage() {
       getTrucks(),
       getLoadPlannerReadyParcels(),
       getLoadPlans(),
+      getRoutes(),
     ])
-      .then(([trucksRes, readyRes, plansRes]) => {
+      .then(([trucksRes, readyRes, plansRes, routesRes]) => {
         if (cancelled) return;
         const errors: string[] = [];
 
@@ -134,6 +146,10 @@ export default function LoadPlannerPage() {
           );
         }
 
+        if (routesRes.status === "fulfilled") {
+          setRoutes(routesRes.value);
+        }
+
         if (errors.length > 0) {
           setError(errors.join(" "));
         }
@@ -152,31 +168,76 @@ export default function LoadPlannerPage() {
   const isTruckSelectable =
     selectedTruck !== null && selectedTruck.status !== "Maintenance";
 
-  function isParcelSelectableForTruck(p: Parcel, truckCode: string | null) {
-    if (p.truckId === null) return true;
-    return truckCode !== null && p.truckId.toUpperCase() === truckCode;
-  }
+  const displayedEligibleParcels = filterEligibleParcelsForSession(
+    eligibleParcels,
+    selectedTruckCode,
+    selectedRouteDetail,
+  );
 
-  const selectableSelectedParcelIds = selectedParcelIds.filter((id) => {
-    const parcel = eligibleParcels.find((p) => p.id === id);
-    return parcel ? isParcelSelectableForTruck(parcel, selectedTruckCode) : false;
-  });
+  const selectableSelectedParcelIds = selectedParcelIds.filter((id) =>
+    displayedEligibleParcels.some((p) => p.id === id),
+  );
+
+  const truckRoutes = routes.filter(
+    (r) =>
+      r.truckId === selectedTruckId &&
+      (r.status === "Planned" || r.status === "InProgress"),
+  );
+
+  function handleClearActivePlan() {
+    setActivePlan(null);
+    setSelectedParcel(null);
+    setError("");
+    setSuccess("");
+  }
 
   function handleSelectTruck(nextTruckId: string) {
     setSelectedTruckId(nextTruckId);
+    setSelectedRouteId("");
+    setSelectedRouteDetail(null);
+    setActivePlan(null);
+    setSelectedParcel(null);
+    setError("");
+    setSuccess("");
     const nextTruck = trucks.find((t) => t.id === nextTruckId) ?? null;
     const nextTruckCode = nextTruck?.truckCode.toUpperCase() ?? null;
     setSelectedParcelIds((prev) =>
       prev.filter((id) => {
         const parcel = eligibleParcels.find((p) => p.id === id);
-        return parcel ? isParcelSelectableForTruck(parcel, nextTruckCode) : false;
+        return parcel ? isParcelEligibleForTruck(parcel, nextTruckCode) : false;
       }),
     );
   }
 
+  async function handleSelectRoute(nextRouteId: string) {
+    setSelectedRouteId(nextRouteId);
+    setSelectedRouteDetail(null);
+    setActivePlan(null);
+    setSelectedParcel(null);
+    setError("");
+    setSuccess("");
+    if (!nextRouteId) {
+      return;
+    }
+    try {
+      const detail = await getRoute(nextRouteId);
+      setSelectedRouteDetail(detail);
+      const routeParcels = filterEligibleParcelsForSession(
+        eligibleParcels,
+        selectedTruckCode,
+        detail,
+      );
+      setSelectedParcelIds(routeParcels.map((p) => p.id));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not load route stops.",
+      );
+    }
+  }
+
   function toggleParcel(id: string) {
-    const parcel = eligibleParcels.find((p) => p.id === id);
-    if (!parcel || !isParcelSelectableForTruck(parcel, selectedTruckCode)) {
+    const parcel = displayedEligibleParcels.find((p) => p.id === id);
+    if (!parcel || !isParcelEligibleForTruck(parcel, selectedTruckCode)) {
       return;
     }
     setSelectedParcelIds((prev) =>
@@ -186,10 +247,7 @@ export default function LoadPlannerPage() {
 
   async function handleGenerate(saveAsDraft: boolean) {
     if (!selectedTruckId || !isTruckSelectable || working) return;
-    const validParcelIds = selectedParcelIds.filter((id) => {
-      const parcel = eligibleParcels.find((p) => p.id === id);
-      return parcel ? isParcelSelectableForTruck(parcel, selectedTruckCode) : false;
-    });
+    const validParcelIds = selectableSelectedParcelIds;
     if (validParcelIds.length === 0) {
       setError("Select at least one eligible parcel to generate a loading plan.");
       return;
@@ -202,6 +260,7 @@ export default function LoadPlannerPage() {
     try {
       const plan = await generateLoadPlan({
         truckId: selectedTruckId,
+        routeId: selectedRouteId || undefined,
         parcelIds: validParcelIds,
         includeAllEligible: false,
         saveAsDraft,
@@ -266,13 +325,28 @@ export default function LoadPlannerPage() {
   }
 
   async function handleSelectSavedPlan(id: string) {
-    if (!id) return;
+    if (!id) {
+      handleClearActivePlan();
+      return;
+    }
     setWorking(true);
     setError("");
     setSuccess("");
     setSelectedParcel(null);
     try {
-      setActivePlan(await getLoadPlan(id));
+      const loaded = await getLoadPlan(id);
+      setActivePlan(loaded);
+      setSelectedTruckId(loaded.truckId);
+      setSelectedRouteId(loaded.routeId ?? "");
+      if (loaded.routeId) {
+        try {
+          setSelectedRouteDetail(await getRoute(loaded.routeId));
+        } catch {
+          setSelectedRouteDetail(null);
+        }
+      } else {
+        setSelectedRouteDetail(null);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not load selected plan.",
@@ -350,18 +424,67 @@ export default function LoadPlannerPage() {
                 </p>
               )}
 
+              <label className="mt-4 block">
+                <span className="mb-1 block text-xs font-medium text-slate-600">
+                  Delivery Route (LIFO Order)
+                </span>
+                <select
+                  value={selectedRouteId}
+                  onChange={(e) => handleSelectRoute(e.target.value)}
+                  disabled={!isTruckSelectable || working}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                >
+                  <option value="">None (Manual Delivery Sequence)</option>
+                  {truckRoutes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.routeCode} — {r.routeName} ({r.stopCount} stops · {r.parcelCount} parcels)
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {selectedRouteDetail && selectedRouteDetail.stops.length > 0 && (
+                <div className="mt-2 rounded-lg border border-indigo-100 bg-indigo-50/70 p-2.5 text-xs text-indigo-950">
+                  <div className="font-medium text-indigo-900">
+                    LIFO Unload Order (Rear Door → Cab):
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {selectedRouteDetail.stops.map((s) => (
+                      <span
+                        key={s.id}
+                        className="rounded bg-white px-1.5 py-0.5 text-[11px] font-medium text-indigo-800 shadow-xs"
+                      >
+                        #{s.sequenceNumber} {s.stopName} ({s.parcelCount})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {savedPlans.length > 0 && (
-                <label className="mt-4 block">
-                  <span className="mb-1 block text-xs font-medium text-slate-600">
-                    Load Saved Plan ({savedPlans.length})
-                  </span>
+                <div className="mt-4">
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-600">
+                      Load Saved Plan ({savedPlans.length})
+                    </span>
+                    {activePlan && (
+                      <button
+                        type="button"
+                        onClick={handleClearActivePlan}
+                        disabled={working}
+                        className="text-xs font-medium text-blue-600 hover:underline disabled:opacity-50"
+                      >
+                        Clear / New Session
+                      </button>
+                    )}
+                  </div>
                   <select
+                    aria-label="Load Saved Plan"
                     value={activePlan?.id ?? ""}
                     onChange={(e) => handleSelectSavedPlan(e.target.value)}
                     disabled={working}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
                   >
-                    <option value="">Select a saved plan...</option>
+                    <option value="">New planning session (no saved plan)</option>
                     {savedPlans.map((lp) => (
                       <option key={lp.id ?? lp.planCode} value={lp.id ?? ""}>
                         {lp.planCode} — {lp.truckCode} ({lp.status} ·{" "}
@@ -369,7 +492,7 @@ export default function LoadPlannerPage() {
                       </option>
                     ))}
                   </select>
-                </label>
+                </div>
               )}
 
               <div className="mt-5 flex flex-wrap gap-2">
@@ -425,14 +548,14 @@ export default function LoadPlannerPage() {
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900">
                   2. Eligible Parcels ({selectableSelectedParcelIds.length} selected of{" "}
-                  {eligibleParcels.length})
+                  {displayedEligibleParcels.length})
                 </h2>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() =>
                       setSelectedParcelIds(
-                        eligibleParcels
+                        displayedEligibleParcels
                           .filter((p) => p.truckId === null)
                           .map((p) => p.id),
                       )
@@ -451,13 +574,19 @@ export default function LoadPlannerPage() {
                 </div>
               </div>
 
-              {eligibleParcels.length === 0 ? (
+              {displayedEligibleParcels.length === 0 ? (
                 <div className="flex min-h-36 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 text-center">
                   <p className="text-sm font-medium text-slate-700">
-                    No Load-Planner-ready parcels
+                    {selectedRouteDetail
+                      ? "No eligible parcels on open stops for the selected route"
+                      : selectedTruckCode
+                        ? `No eligible parcels available for ${selectedTruckCode}`
+                        : "No Load-Planner-ready parcels"}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Register parcels manually or verify image-processed parcels in Conveyor Vision first.
+                    {selectedRouteDetail
+                      ? "Assign verified parcels to an open stop on this route or switch to Manual Delivery Sequence."
+                      : "Register unassigned parcels or parcels assigned to this truck in Conveyor Vision first."}
                   </p>
                 </div>
               ) : (
@@ -474,36 +603,21 @@ export default function LoadPlannerPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {eligibleParcels.map((p) => {
-                        const selectable = isParcelSelectableForTruck(
-                          p,
-                          selectedTruckCode,
-                        );
-                        const checked =
-                          selectable && selectedParcelIds.includes(p.id);
+                      {displayedEligibleParcels.map((p) => {
+                        const checked = selectedParcelIds.includes(p.id);
                         return (
                           <tr
                             key={p.id}
-                            onClick={() => selectable && toggleParcel(p.id)}
-                            className={
-                              selectable
-                                ? "cursor-pointer hover:bg-slate-50"
-                                : "cursor-not-allowed bg-slate-50/70 opacity-60"
-                            }
-                            title={
-                              selectable
-                                ? undefined
-                                : `Assigned to ${p.truckId}; select ${p.truckId} to include this parcel.`
-                            }
+                            onClick={() => toggleParcel(p.id)}
+                            className="cursor-pointer hover:bg-slate-50"
                           >
                             <td className="px-3 py-2">
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                disabled={!selectable}
                                 onChange={() => toggleParcel(p.id)}
                                 onClick={(e) => e.stopPropagation()}
-                                className="h-3.5 w-3.5 rounded border-slate-300 disabled:cursor-not-allowed"
+                                className="h-3.5 w-3.5 rounded border-slate-300"
                               />
                             </td>
                             <td className="px-3 py-2 font-medium text-slate-900">
@@ -524,11 +638,7 @@ export default function LoadPlannerPage() {
                               {p.deliverySequence}
                             </td>
                             <td className="px-3 py-2 text-slate-500">
-                              {p.truckId
-                                ? selectable
-                                  ? p.truckId
-                                  : `${p.truckId} (other truck)`
-                                : "Unassigned"}
+                              {p.truckId ?? "Unassigned"}
                             </td>
                           </tr>
                         );

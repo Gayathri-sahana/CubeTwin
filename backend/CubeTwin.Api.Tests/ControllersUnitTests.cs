@@ -245,5 +245,88 @@ public class ControllersUnitTests
         Assert.Equal(ParcelStatus.Delivered, fetched.Status);
         Assert.Equal("DLV-1001", fetched.TrackingNumber);
     }
+
+    [Fact]
+    public async Task ParcelsController_Delete_BlocksLoadingPlanReferencedParcel_WithPlanCode_AndAllowsUnreferenced()
+    {
+        await using var db = CreateInMemoryDb();
+
+        var truck = new Truck
+        {
+            Id = Guid.NewGuid(),
+            TruckCode = "TRK-DEL-1",
+            RegistrationNumber = "REG-DEL-1",
+            TruckType = "Box",
+            Length = 5m,
+            Width = 2m,
+            Height = 2m,
+            MaxWeightCapacity = 1000m,
+            Status = TruckStatus.Available
+        };
+        var lockedParcel = new Parcel
+        {
+            Id = Guid.NewGuid(),
+            TrackingNumber = "CV-LOCKED-1",
+            Destination = "Hub",
+            Length = 0.4m,
+            Width = 0.3m,
+            Height = 0.3m,
+            Weight = 10m,
+            DeliverySequence = 1,
+            Status = ParcelStatus.Loading,
+            MeasurementStatus = MeasurementStatus.VERIFIED,
+            TruckId = truck.TruckCode
+        };
+        var freeParcel = new Parcel
+        {
+            Id = Guid.NewGuid(),
+            TrackingNumber = "CV-FREE-1",
+            Destination = "Hub",
+            Length = 0.4m,
+            Width = 0.3m,
+            Height = 0.3m,
+            Weight = 5m,
+            DeliverySequence = 2,
+            Status = ParcelStatus.Received,
+            MeasurementStatus = MeasurementStatus.MANUAL
+        };
+        var plan = new LoadingPlan
+        {
+            Id = Guid.NewGuid(),
+            PlanCode = "LP-20261205-2276",
+            TruckId = truck.Id,
+            Status = LoadingPlanStatus.Confirmed,
+            TotalWeightKg = 10m,
+            MaxWeightCapacityKg = 1000m
+        };
+        var item = new LoadingPlanItem
+        {
+            Id = Guid.NewGuid(),
+            LoadingPlanId = plan.Id,
+            ParcelId = lockedParcel.Id,
+            IsPlaced = true
+        };
+
+        db.Trucks.Add(truck);
+        db.Parcels.AddRange(lockedParcel, freeParcel);
+        db.LoadingPlans.Add(plan);
+        db.LoadingPlanItems.Add(item);
+        await db.SaveChangesAsync();
+
+        var controller = new ParcelsController(db);
+
+        // Locked parcel returns 409 Conflict with actual LoadingPlan code and preserves records
+        var blocked = await controller.Delete(lockedParcel.Id);
+        var conflict = Assert.IsType<ConflictObjectResult>(blocked);
+        var problem = Assert.IsType<ProblemDetails>(conflict.Value);
+        Assert.Contains("LP-20261205-2276", problem.Detail);
+        Assert.True(await db.Parcels.AnyAsync(p => p.Id == lockedParcel.Id));
+        Assert.True(await db.LoadingPlans.AnyAsync(lp => lp.Id == plan.Id));
+
+        // Unreferenced parcel still deletes cleanly
+        var deleted = await controller.Delete(freeParcel.Id);
+        Assert.IsType<NoContentResult>(deleted);
+        Assert.False(await db.Parcels.AnyAsync(p => p.Id == freeParcel.Id));
+    }
 }
 

@@ -120,7 +120,7 @@ export default function ContextRecommendationsPanel({
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
               Constraint-aware advisory actions split into urgent resolutions
-              and general optimizations.
+              and general optimizations (advisory only — not auto-executed).
             </p>
           </div>
         </div>

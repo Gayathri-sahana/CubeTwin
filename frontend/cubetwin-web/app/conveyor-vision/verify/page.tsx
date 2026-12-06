@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
 import ConveyorVisionNav from "@/components/conveyor-vision/ConveyorVisionNav";
 import DetectionOverlay from "@/components/conveyor-vision/DetectionOverlay";
 import { MeasurementStatusBadge } from "@/components/conveyor-vision/MeasurementStatusBadge";
+import { TruckRouteStopSelector } from "@/components/conveyor-vision/TruckRouteStopSelector";
 import {
   getConveyorVisionParcel,
   getConveyorVisionParcels,
@@ -21,14 +22,21 @@ import {
   updateParcelMeasurements,
   verifyParcelMeasurements,
 } from "@/lib/api/conveyor-vision";
+import { getLoadPlans } from "@/lib/api/load-plans";
 import { emitNotificationsUpdated } from "@/lib/api/notifications";
 import type { ConveyorVisionParcel } from "@/lib/types/conveyor-vision";
+import { findConfirmedLoadPlanForParcel } from "@/lib/utils/parcel-route-workflow";
 import { calculateVolumeM3 } from "@/lib/utils/units";
+import {
+  filterPendingVerificationParcels,
+  selectNextPendingParcelId,
+} from "@/lib/utils/verification-queue";
 
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
 
 function VerifyContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const idParam = searchParams.get("id");
 
@@ -49,7 +57,19 @@ function VerifyContent() {
   const [heightM, setHeightM] = useState("");
   const [weightKg, setWeightKg] = useState("");
   const [fragile, setFragile] = useState(false);
+  const [truckId, setTruckId] = useState("");
+  const [routeId, setRouteId] = useState("");
+  const [routeStopId, setRouteStopId] = useState("");
+  const [confirmedPlanLookup, setConfirmedPlanLookup] = useState<{
+    parcelId: string;
+    planCode: string | null;
+  } | null>(null);
   const [confirmCheck, setConfirmCheck] = useState(false);
+
+  const confirmedPlanCode =
+    parcel?.id && confirmedPlanLookup?.parcelId === parcel.id
+      ? confirmedPlanLookup.planCode
+      : null;
 
   function hydrateForm(p: ConveyorVisionParcel) {
     setParcel(p);
@@ -61,58 +81,92 @@ function VerifyContent() {
     setHeightM(p.heightM > 0 ? String(p.heightM) : "");
     setWeightKg(p.weightKg > 0 ? String(p.weightKg) : "");
     setFragile(p.fragile);
+    setTruckId(p.truckId ?? "");
+    setRouteId(p.routeId ?? "");
+    setRouteStopId(p.routeStopId ?? "");
     setConfirmCheck(p.measurementStatus === "VERIFIED");
-  }
-
-  const loadQueue = useCallback(async () => {
-    try {
-      const list = await getConveyorVisionParcels({ method: "IMAGE" });
-      setCandidates(list);
-      setLoadError("");
-      setError("");
-
-      const targetId =
-        idParam ||
-        list.find((p) => p.measurementStatus !== "VERIFIED")?.id ||
-        list[0]?.id ||
-        "";
-      setSelectedId(targetId);
-      if (targetId) {
-        const detail = await getConveyorVisionParcel(targetId);
-        hydrateForm(detail);
-      } else {
-        setParcel(null);
-      }
-    } catch (err) {
-      setLoadError(
-        err instanceof Error
-          ? err.message
-          : "Could not load verification queue.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [idParam]);
-
-  function handleRetryLoad() {
-    setLoading(true);
-    setLoadError("");
-    void loadQueue();
   }
 
   useEffect(() => {
     let active = true;
-    getConveyorVisionParcels({ method: "IMAGE" })
-      .then(async (list) => {
+    const parcelId = parcel?.id;
+    if (!parcelId) {
+      return;
+    }
+    getLoadPlans()
+      .then((plans) => {
         if (!active) return;
-        setCandidates(list);
+        const locked = findConfirmedLoadPlanForParcel(plans, parcelId);
+        setConfirmedPlanLookup({
+          parcelId,
+          planCode: locked?.planCode ?? null,
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setConfirmedPlanLookup({ parcelId, planCode: null });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [parcel?.id]);
+
+  const loadQueue = useCallback(
+    async (preferredId: string | null = idParam) => {
+      try {
+        const list = await getConveyorVisionParcels({
+          method: "IMAGE",
+          excludeVerified: true,
+        });
+        const pending = filterPendingVerificationParcels(list);
+        setCandidates(pending);
         setLoadError("");
         setError("");
-        const targetId =
-          idParam ||
-          list.find((p) => p.measurementStatus !== "VERIFIED")?.id ||
-          list[0]?.id ||
-          "";
+
+        const targetId = selectNextPendingParcelId(pending, { preferredId });
+        setSelectedId(targetId);
+        if (targetId) {
+          const detail = await getConveyorVisionParcel(targetId);
+          hydrateForm(detail);
+        } else {
+          setParcel(null);
+          setTruckId("");
+          setRouteId("");
+          setRouteStopId("");
+          setConfirmCheck(false);
+        }
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "Could not load verification queue.",
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [idParam],
+  );
+
+  function handleRetryLoad() {
+    setLoading(true);
+    setLoadError("");
+    void loadQueue(idParam);
+  }
+
+  useEffect(() => {
+    let active = true;
+    getConveyorVisionParcels({ method: "IMAGE", excludeVerified: true })
+      .then(async (list) => {
+        if (!active) return;
+        const pending = filterPendingVerificationParcels(list);
+        setCandidates(pending);
+        setLoadError("");
+        setError("");
+        const targetId = selectNextPendingParcelId(pending, {
+          preferredId: idParam,
+        });
         setSelectedId(targetId);
         if (targetId) {
           const detail = await getConveyorVisionParcel(targetId);
@@ -161,11 +215,23 @@ function VerifyContent() {
     return null;
   }
 
+  const isDelivered = parcel?.status === "Delivered";
+  const isRouteLocked = isDelivered || confirmedPlanCode !== null;
+  const routeLockReason = isDelivered
+    ? "Delivered parcels cannot change truck or route assignments."
+    : confirmedPlanCode
+      ? `Locked in ${confirmedPlanCode} — truck and route assignment cannot be modified.`
+      : null;
+
   async function handleSaveDraft() {
     if (!parcel || saving) return;
     const msg = validateNumbers();
     if (msg) {
       setError(msg);
+      return;
+    }
+    if (!isRouteLocked && routeId && !routeStopId) {
+      setError("Select a destination route stop for the selected route.");
       return;
     }
     setSaving(true);
@@ -181,6 +247,14 @@ function VerifyContent() {
         heightM: Number(heightM),
         weightKg: Number(weightKg),
         fragile,
+        syncRouteAssignment: !isRouteLocked,
+        ...(isRouteLocked
+          ? {}
+          : {
+              truckId: truckId || null,
+              routeId: routeId || null,
+              routeStopId: routeStopId || null,
+            }),
       });
       hydrateForm(updated);
       setCandidates((prev) =>
@@ -205,6 +279,10 @@ function VerifyContent() {
       setError(msg);
       return;
     }
+    if (!isRouteLocked && routeId && !routeStopId) {
+      setError("Select a destination route stop for the selected route.");
+      return;
+    }
     if (!confirmCheck) {
       setError(
         "Please check the confirmation box to explicitly verify these measurements.",
@@ -225,12 +303,20 @@ function VerifyContent() {
         weightKg: Number(weightKg),
         fragile,
         confirmVerification: true,
+        syncRouteAssignment: !isRouteLocked,
+        ...(isRouteLocked
+          ? {}
+          : {
+              truckId: truckId || null,
+              routeId: routeId || null,
+              routeStopId: routeStopId || null,
+            }),
       });
-      hydrateForm(verified);
-      setCandidates((prev) =>
-        prev.map((c) => (c.id === verified.id ? verified : c)),
-      );
       emitNotificationsUpdated();
+      if (idParam) {
+        router.replace("/conveyor-vision/verify", { scroll: false });
+      }
+      await loadQueue(null);
       setSuccess(
         `Parcel ${verified.trackingNumber} is now VERIFIED and ready for 3D Load Planning.`,
       );
@@ -262,6 +348,16 @@ function VerifyContent() {
 
       <ConveyorVisionNav />
 
+      {success && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{success}</span>
+        </div>
+      )}
+
       {loading ? (
         <div className="flex min-h-48 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-500">
           <Loader2 className="h-5 w-5 animate-spin" />
@@ -288,12 +384,12 @@ function VerifyContent() {
         </div>
       ) : candidates.length === 0 ? (
         <div className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">
-          <CheckSquare className="h-8 w-8 text-slate-400" />
-          <p className="mt-2 text-sm font-medium text-slate-700">
-            No image-based parcels awaiting verification
+          <CheckSquare className="h-8 w-8 text-emerald-500" />
+          <p className="mt-2 text-sm font-medium text-slate-900">
+            All parcels verified
           </p>
           <p className="mt-1 text-sm text-slate-500">
-            Upload a parcel image or register parcels manually.
+            All image-based parcels have been verified. Upload another parcel image or register parcels manually.
           </p>
           <Link
             href="/conveyor-vision/register"
@@ -452,6 +548,21 @@ function VerifyContent() {
                 />
               </label>
 
+              <TruckRouteStopSelector
+                truckId={truckId}
+                routeId={routeId}
+                routeStopId={routeStopId}
+                onChange={(next) => {
+                  setTruckId(next.truckId);
+                  setRouteId(next.routeId);
+                  setRouteStopId(next.routeStopId);
+                }}
+                includeInProgressRoutes={true}
+                disabled={isRouteLocked}
+                disabledReason={routeLockReason}
+                inputClass={inputClass}
+              />
+
               <label className="block sm:col-span-2">
                 <span className="mb-1 block text-sm font-medium text-slate-700">
                   Description
@@ -503,16 +614,6 @@ function VerifyContent() {
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
-              </div>
-            )}
-
-            {success && (
-              <div
-                role="status"
-                className="mt-4 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"
-              >
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{success}</span>
               </div>
             )}
 

@@ -6,6 +6,8 @@ namespace CubeTwin.Api.Services;
 /// Deterministic 3D Extreme-Point / First-Fit Decreasing (FFD) bin-packing engine.
 /// Operates exclusively in millimetres (mm) and kilograms (kg).
 /// Coordinate system: X = cab->rear door (length), Y = floor->ceiling (height), Z = left->right (width).
+/// When EnforceRouteLifo is enabled, enforces swept-volume rear-door (+X) extraction accessibility
+/// assuming rigid axis-aligned boxes extracted straight along +X without rotation or tilting.
 /// </summary>
 public class ExtremePointPackingService : ILoadPackingService
 {
@@ -14,6 +16,7 @@ public class ExtremePointPackingService : ILoadPackingService
     private const decimal Mm3PerM3 = 1_000_000_000m;
 
     private readonly record struct CandidatePoint(decimal X, decimal Y, decimal Z);
+    private readonly record struct OccupiedEntry(PlacedParcelResult Box, int EffectiveStopSequence);
 
     public LoadPackingResult Pack(PackingTruckInput truck, IEnumerable<PackingParcelInput> parcels)
     {
@@ -39,9 +42,36 @@ public class ExtremePointPackingService : ILoadPackingService
             .ThenBy(p => p.ParcelId)
             .ToList();
 
+        var obstacles = (truck.ExistingObstacles ?? [])
+            .Select(o =>
+            {
+                var box = new PlacedParcelResult
+                {
+                    PositionXMm = o.PositionXMm,
+                    PositionYMm = o.PositionYMm,
+                    PositionZMm = o.PositionZMm,
+                    OrientedLengthMm = o.OrientedLengthMm,
+                    OrientedWidthMm = o.OrientedWidthMm,
+                    OrientedHeightMm = o.OrientedHeightMm,
+                    Fragile = o.Fragile
+                };
+
+                // Manual, different-route, or unsequenced obstacles are treated as immovable barriers
+                // using an internal-only sentinel (never persisted as a route stop sequence).
+                var effectiveSeq = ResolveObstacleEffectiveSequence(o, truck);
+                return new OccupiedEntry(box, effectiveSeq);
+            })
+            .ToList();
+
         var placed = new List<PlacedParcelResult>();
+        var allOccupied = obstacles.Select(o => o.Box).ToList();
+        var occupiedEntries = new List<OccupiedEntry>(obstacles);
         var unplaced = new List<UnplacedParcelResult>();
         var candidates = new List<CandidatePoint> { new(0m, 0m, 0m) };
+        foreach (var obs in obstacles)
+        {
+            AddExtremePoints(candidates, obs.Box, truck);
+        }
         decimal loadedWeightKg = 0m;
         var loadingSequence = 1;
 
@@ -78,6 +108,7 @@ public class ExtremePointPackingService : ILoadPackingService
 
             PlacedParcelResult? chosen = null;
             var sawUnsupported = false;
+            var sawLifoViolation = false;
 
             foreach (var pt in orderedCandidates)
             {
@@ -86,12 +117,21 @@ public class ExtremePointPackingService : ILoadPackingService
                     if (!FitsWithinBounds(pt, ol, ow, oh, truck))
                         continue;
 
-                    if (OverlapsAny(pt, ol, ow, oh, placed))
+                    if (OverlapsAny(pt, ol, ow, oh, allOccupied))
                         continue;
 
-                    if (!HasValidSupport(pt, ol, ow, placed))
+                    var (supported, hasSupportContact) = EvaluateSupport(pt, ol, ow, allOccupied);
+                    if (!supported)
                     {
-                        sawUnsupported = true;
+                        if (hasSupportContact)
+                            sawUnsupported = true;
+                        continue;
+                    }
+
+                    if (truck.EnforceRouteLifo &&
+                        !IsLifoAccessible(pt, ol, ow, oh, parcel.DeliverySequence, occupiedEntries))
+                    {
+                        sawLifoViolation = true;
                         continue;
                     }
 
@@ -121,15 +161,21 @@ public class ExtremePointPackingService : ILoadPackingService
 
             if (chosen is null)
             {
-                var reason = sawUnsupported ? UnplacedReason.UnsupportedPlacement : UnplacedReason.NoValidSpace;
-                var detail = sawUnsupported
-                    ? "Candidate space lacked >= 70% non-fragile vertical support."
-                    : "No collision-free space remaining inside the truck cargo bay.";
+                var (reason, detail) = sawLifoViolation
+                    ? (UnplacedReason.LifoAccessibilityViolation,
+                       "Candidate space violated route LIFO rear-door extraction accessibility.")
+                    : sawUnsupported
+                        ? (UnplacedReason.UnsupportedPlacement,
+                           "Candidate space lacked >= 70% non-fragile vertical support.")
+                        : (UnplacedReason.NoValidSpace,
+                           "No collision-free space remaining inside the truck cargo bay.");
                 unplaced.Add(CreateUnplaced(parcel, reason, detail));
                 continue;
             }
 
             placed.Add(chosen);
+            allOccupied.Add(chosen);
+            occupiedEntries.Add(new OccupiedEntry(chosen, parcel.DeliverySequence));
             loadedWeightKg += parcel.WeightKg;
             AddExtremePoints(candidates, chosen, truck);
         }
@@ -220,19 +266,111 @@ public class ExtremePointPackingService : ILoadPackingService
         return false;
     }
 
-    private static bool HasValidSupport(
+    private static int ResolveObstacleEffectiveSequence(OccupiedSpaceInput obs, PackingTruckInput truck)
+    {
+        if (!truck.EnforceRouteLifo)
+            return obs.StopSequence ?? 0;
+
+        if (truck.TargetRouteId.HasValue &&
+            obs.RouteId == truck.TargetRouteId.Value &&
+            obs.StopSequence.HasValue)
+        {
+            return obs.StopSequence.Value;
+        }
+
+        // Internal-only immovable sentinel for manual, other-route, or unsequenced obstacles.
+        return int.MaxValue;
+    }
+
+    private static bool IsLifoAccessible(
         CandidatePoint pt,
         decimal ol,
         decimal ow,
-        List<PlacedParcelResult> placed)
+        decimal oh,
+        int candidateSequence,
+        List<OccupiedEntry> occupiedEntries)
+    {
+        var candX0 = pt.X;
+        var candX1 = pt.X + ol;
+        var candY0 = pt.Y;
+        var candY1 = pt.Y + oh;
+        var candZ0 = pt.Z;
+        var candZ1 = pt.Z + ow;
+
+        foreach (var entry in occupiedEntries)
+        {
+            var other = entry.Box;
+            var otherSeq = entry.EffectiveStopSequence;
+            if (otherSeq == candidateSequence)
+                continue;
+
+            var otherX0 = other.PositionXMm;
+            var otherX1 = other.PositionXMm + other.OrientedLengthMm;
+            var otherY0 = other.PositionYMm;
+            var otherY1 = other.PositionYMm + other.OrientedHeightMm;
+            var otherZ0 = other.PositionZMm;
+            var otherZ1 = other.PositionZMm + other.OrientedWidthMm;
+
+            if (otherSeq > candidateSequence)
+            {
+                // Later-stop (or immovable) box must not block this earlier-stop candidate's +X extraction.
+                if (BlocksSweptExtraction(
+                        otherX0, otherX1, otherY0, otherY1, otherZ0, otherZ1,
+                        candX0, candX1, candY0, candY1, candZ0, candZ1))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                // This later-stop candidate must not block an already-placed earlier-stop box's +X extraction.
+                if (BlocksSweptExtraction(
+                        candX0, candX1, candY0, candY1, candZ0, candZ1,
+                        otherX0, otherX1, otherY0, otherY1, otherZ0, otherZ1))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool BlocksSweptExtraction(
+        decimal blockerX0, decimal blockerX1, decimal blockerY0, decimal blockerY1, decimal blockerZ0, decimal blockerZ1,
+        decimal targetX0, decimal targetX1, decimal targetY0, decimal targetY1, decimal targetZ0, decimal targetZ1)
+    {
+        var overlapsZ = blockerZ0 < targetZ1 && targetZ0 < blockerZ1;
+        if (!overlapsZ)
+            return false;
+
+        // 1. Horizontal +X swept-volume corridor block toward the rear door: (targetX1, L] x (targetY0, targetY1) x (targetZ0, targetZ1).
+        var overlapsY = blockerY0 < targetY1 && targetY0 < blockerY1;
+        if (blockerX1 > targetX1 && overlapsY)
+            return true;
+
+        // 2. Vertical overhead load block: a box resting above target cannot remain suspended when target is pulled out.
+        var overlapsX = blockerX0 < targetX1 && targetX0 < blockerX1;
+        if (blockerY0 >= targetY1 - SupportToleranceMm && overlapsX)
+            return true;
+
+        return false;
+    }
+
+    private static (bool Supported, bool HasSupportContact) EvaluateSupport(
+        CandidatePoint pt,
+        decimal ol,
+        decimal ow,
+        List<PlacedParcelResult> occupied)
     {
         if (pt.Y <= SupportToleranceMm)
-            return true;
+            return (true, true);
 
         var requiredArea = ol * ow * MinSupportRatio;
         decimal supportedArea = 0m;
+        var hasContact = false;
 
-        foreach (var p in placed)
+        foreach (var p in occupied)
         {
             var topY = p.PositionYMm + p.OrientedHeightMm;
             if (Math.Abs(topY - pt.Y) > SupportToleranceMm)
@@ -245,14 +383,16 @@ public class ExtremePointPackingService : ILoadPackingService
             if (area <= 0m)
                 continue;
 
+            hasContact = true;
+
             // Never place another parcel on top of a fragile parcel.
             if (p.Fragile)
-                return false;
+                return (false, true);
 
             supportedArea += area;
         }
 
-        return supportedArea >= requiredArea;
+        return (supportedArea >= requiredArea, hasContact);
     }
 
     private static void AddExtremePoints(

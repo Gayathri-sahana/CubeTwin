@@ -34,7 +34,7 @@ const navItems: NavItem[] = [
   { label: "Driver Dashboard", icon: Navigation, href: "/driver" },
   { label: "Alerts & Operations", icon: AlertTriangle, href: "/alerts" },
   { label: "AI Control Tower", icon: Bot, href: "/control-tower" },
-  { label: "Reports & Analytics", icon: BarChart3 },
+  { label: "Reports & Analytics", icon: BarChart3, href: "/reports" },
 ];
 
 type SidebarProps = {

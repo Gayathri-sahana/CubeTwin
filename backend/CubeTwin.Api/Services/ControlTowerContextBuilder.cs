@@ -7,7 +7,9 @@ namespace CubeTwin.Api.Services;
 public record ControlTowerOperationalSnapshot(
     List<Parcel> Parcels,
     List<Truck> Trucks,
-    List<LoadingPlan> LoadingPlans);
+    List<LoadingPlan> LoadingPlans,
+    List<CubeTwin.Api.Models.Route>? Routes = null,
+    List<Alert>? ActiveAlerts = null);
 
 public class ControlTowerContextBuilder
 {
@@ -97,10 +99,57 @@ public class ControlTowerContextBuilder
                         planCode = lp.PlanCode,
                         status = lp.Status.ToString(),
                         truckId = lp.TruckId.ToString(),
+                        routeId = lp.RouteId?.ToString(),
                         parcelCount = lp.ParcelCount,
                         unplacedCount = lp.UnplacedCount,
                         weightUtilizationPct = lp.WeightUtilizationPct,
-                        volumeUtilizationPct = lp.VolumeUtilizationPct
+                        volumeUtilizationPct = lp.VolumeUtilizationPct,
+                        routeStopSequences = lp.Items
+                            .Where(i => i.RouteStopSequence.HasValue)
+                            .Select(i => i.RouteStopSequence!.Value)
+                            .Distinct()
+                            .OrderBy(s => s)
+                            .ToList()
+                    }),
+                    routeCount = (snapshot.Routes ?? []).Count,
+                    routes = (snapshot.Routes ?? []).Select(r => new
+                    {
+                        id = r.Id.ToString(),
+                        routeCode = r.RouteCode,
+                        routeName = r.RouteName,
+                        truckId = r.TruckId.ToString(),
+                        status = r.Status.ToString(),
+                        stopCount = r.Stops.Count,
+                        stops = r.Stops
+                            .OrderBy(s => s.SequenceNumber)
+                            .Select(s => new
+                            {
+                                id = s.Id.ToString(),
+                                sequenceNumber = s.SequenceNumber,
+                                stopName = s.StopName,
+                                destination = s.Destination,
+                                status = s.Status.ToString(),
+                                parcelIds = s.StopParcels
+                                    .Select(sp => sp.ParcelId.ToString())
+                                    .ToList()
+                            })
+                    }),
+                    activeAlertCount = (snapshot.ActiveAlerts ?? []).Count,
+                    activeAlerts = (snapshot.ActiveAlerts ?? []).Select(a => new
+                    {
+                        id = a.Id.ToString(),
+                        alertCode = a.AlertCode,
+                        category = a.Category.ToString(),
+                        alertType = a.AlertType.ToString(),
+                        severity = a.Severity.ToString(),
+                        status = a.Status.ToString(),
+                        title = a.Title,
+                        parcelTrackingNumber = a.ParcelTrackingNumberSnapshot,
+                        truckCode = a.TruckCodeSnapshot,
+                        routeCode = a.RouteCodeSnapshot,
+                        routeStopName = a.RouteStopNameSnapshot,
+                        escalationLevel = a.EscalationLevel,
+                        createdAtUtc = a.CreatedAt.UtcDateTime
                     })
                 }
         };
@@ -212,6 +261,7 @@ public class ControlTowerContextBuilder
                 id = lp.Id.ToString(),
                 lp.PlanCode,
                 status = lp.Status.ToString(),
+                routeId = lp.RouteId?.ToString(),
                 lp.ParcelCount,
                 lp.UnplacedCount,
                 lp.TotalWeightKg,

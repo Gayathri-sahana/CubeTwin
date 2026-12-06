@@ -8,6 +8,8 @@ public class GenerateLoadPlanRequest
     [Required]
     public Guid TruckId { get; set; }
 
+    public Guid? RouteId { get; set; }
+
     public List<Guid>? ParcelIds { get; set; }
 
     public bool IncludeAllEligible { get; set; }
@@ -22,6 +24,8 @@ public class LoadPlanItemResponse
     public string TrackingNumber { get; set; } = string.Empty;
     public string Destination { get; set; } = string.Empty;
     public int DeliverySequence { get; set; }
+    public int? RouteStopSequence { get; set; }
+    public string? RouteStopName { get; set; }
     public bool Fragile { get; set; }
     public int LoadingSequence { get; set; }
     public bool IsPlaced { get; set; }
@@ -44,6 +48,9 @@ public class LoadPlanResponse
     public bool IsSaved { get; set; }
     public Guid TruckId { get; set; }
     public string TruckCode { get; set; } = string.Empty;
+    public Guid? RouteId { get; set; }
+    public string? RouteCode { get; set; }
+    public string? RouteName { get; set; }
     public string RegistrationNumber { get; set; } = string.Empty;
     public decimal TruckLengthM { get; set; }
     public decimal TruckWidthM { get; set; }

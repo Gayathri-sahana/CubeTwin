@@ -6,6 +6,8 @@ public class LoadingPlan
     public string PlanCode { get; set; } = string.Empty;
     public Guid TruckId { get; set; }
     public Truck? Truck { get; set; }
+    public Guid? RouteId { get; set; }
+    public Route? Route { get; set; }
     public LoadingPlanStatus Status { get; set; } = LoadingPlanStatus.Draft;
     public int ParcelCount { get; set; }
     public int UnplacedCount { get; set; }

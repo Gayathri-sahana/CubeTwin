@@ -6,9 +6,7 @@ import {
   AlertCircle,
   Box,
   Camera,
-  CheckCircle2,
   Clock,
-  Cpu,
   Loader2,
   Package,
   PlusCircle,
@@ -126,28 +124,6 @@ export default function ConveyorVisionDashboardPage() {
         </div>
       ) : data ? (
         <>
-          <div
-            className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
-              data.modelAvailable
-                ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-                : "border-amber-200 bg-amber-50 text-amber-900"
-            }`}
-          >
-            {data.modelAvailable ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-            ) : (
-              <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            )}
-            <div>
-              <p className="font-medium">
-                {data.modelAvailable
-                  ? "ONNX Computer Vision Model Active"
-                  : "ONNX Model Weights Not Configured (Manual Mode Fully Operational)"}
-              </p>
-              <p className="mt-0.5 text-xs opacity-90">{data.modelStatusMessage}</p>
-            </div>
-          </div>
-
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
             {kpis.map(({ label, value, icon: Icon }) => (
               <div

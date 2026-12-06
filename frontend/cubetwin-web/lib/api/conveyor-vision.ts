@@ -23,11 +23,13 @@ export async function getConveyorVisionParcels(filters?: {
   search?: string;
   method?: RegistrationMethod | "All";
   status?: MeasurementStatus | "All";
+  excludeVerified?: boolean;
 }): Promise<ConveyorVisionParcel[]> {
   const params = new URLSearchParams();
   if (filters?.search?.trim()) params.set("search", filters.search.trim());
   if (filters?.method && filters.method !== "All") params.set("method", filters.method);
   if (filters?.status && filters.status !== "All") params.set("status", filters.status);
+  if (filters?.excludeVerified) params.set("excludeVerified", "true");
 
   const query = params.toString();
   const path = query

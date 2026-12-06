@@ -107,11 +107,22 @@ export default function OperationalBriefPanel({
                 <p className="mt-2 text-xs text-slate-500">None</p>
               ) : (
                 <ul className="mt-2 space-y-1.5 text-xs font-medium text-slate-800">
-                  {overview.mostAffectedAreas.map((area) => (
-                    <li key={area} className="rounded bg-white px-2.5 py-1.5 border border-slate-200">
-                      {area}
-                    </li>
-                  ))}
+                  {overview.mostAffectedAreas.map((area) => {
+                    const isRouteOrAlert =
+                      area.startsWith("Route") || area.startsWith("Alert");
+                    return (
+                      <li
+                        key={area}
+                        className={`rounded border px-2.5 py-1.5 ${
+                          isRouteOrAlert
+                            ? "border-indigo-200 bg-indigo-50/70 text-indigo-900"
+                            : "border-slate-200 bg-white"
+                        }`}
+                      >
+                        {area}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

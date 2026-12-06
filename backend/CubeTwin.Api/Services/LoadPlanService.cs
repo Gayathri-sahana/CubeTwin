@@ -51,6 +51,33 @@ public class LoadPlanService : ILoadPlanService
         if (truck.Length <= 0 || truck.Width <= 0 || truck.Height <= 0 || truck.MaxWeightCapacity <= 0)
             throw new LoadPlanValidationException($"Truck '{truck.TruckCode}' has invalid dimensions or capacity.");
 
+        CubeTwin.Api.Models.Route? targetRoute = null;
+        Dictionary<Guid, (int SequenceNumber, string StopName)>? routeStopMap = null;
+        if (request.RouteId.HasValue)
+        {
+            targetRoute = await _db.Routes
+                .AsNoTracking()
+                .Include(r => r.Stops)
+                .ThenInclude(s => s.StopParcels)
+                .FirstOrDefaultAsync(r => r.Id == request.RouteId.Value, ct)
+                ?? throw new LoadPlanNotFoundException($"No route exists with id '{request.RouteId.Value}'.");
+
+            if (targetRoute.TruckId != truck.Id)
+                throw new LoadPlanConflictException($"Route '{targetRoute.RouteCode}' belongs to another truck and cannot be used with '{truck.TruckCode}'.");
+
+            if (targetRoute.Status is not (RouteStatus.Planned or RouteStatus.InProgress))
+                throw new LoadPlanConflictException($"Route '{targetRoute.RouteCode}' has status {targetRoute.Status} and cannot be used for load planning.");
+
+            routeStopMap = new Dictionary<Guid, (int SequenceNumber, string StopName)>();
+            foreach (var stop in targetRoute.Stops.Where(s => s.Status is RouteStopStatus.Pending or RouteStopStatus.Arrived))
+            {
+                foreach (var sp in stop.StopParcels)
+                {
+                    routeStopMap[sp.ParcelId] = (stop.SequenceNumber, stop.StopName);
+                }
+            }
+        }
+
         var activePlacedParcelIds = await _db.LoadingPlanItems
             .AsNoTracking()
             .Where(i => i.IsPlaced && (i.LoadingPlan!.Status == LoadingPlanStatus.Confirmed || i.LoadingPlan.Status == LoadingPlanStatus.Dispatched))
@@ -61,6 +88,10 @@ public class LoadPlanService : ILoadPlanService
         List<Parcel> parcels;
         if (request.IncludeAllEligible)
         {
+            var routeParcelIds = routeStopMap?.Keys.ToList();
+            if (routeParcelIds is not null && routeParcelIds.Count == 0)
+                throw new LoadPlanValidationException($"Route '{targetRoute!.RouteCode}' has no parcels assigned to active stops.");
+
             parcels = await _db.Parcels
                 .AsNoTracking()
                 .Where(p =>
@@ -68,7 +99,8 @@ public class LoadPlanService : ILoadPlanService
                     p.Status != ParcelStatus.Delivered &&
                     p.Length > 0 && p.Width > 0 && p.Height > 0 && p.Weight > 0 &&
                     (p.TruckId == null || p.TruckId == truck.TruckCode) &&
-                    !activePlacedParcelIds.Contains(p.Id))
+                    !activePlacedParcelIds.Contains(p.Id) &&
+                    (routeParcelIds == null || routeParcelIds.Contains(p.Id)))
                 .ToListAsync(ct);
 
             if (parcels.Count == 0)
@@ -97,6 +129,8 @@ public class LoadPlanService : ILoadPlanService
                     throw new LoadPlanConflictException($"Parcel '{p.TrackingNumber}' is already assigned to an active loading plan.");
                 if (p.TruckId is not null && !string.Equals(p.TruckId, truck.TruckCode, StringComparison.OrdinalIgnoreCase))
                     throw new LoadPlanConflictException($"Parcel '{p.TrackingNumber}' is already assigned to truck '{p.TruckId}'.");
+                if (routeStopMap is not null && !routeStopMap.ContainsKey(p.Id))
+                    throw new LoadPlanConflictException($"Parcel '{p.TrackingNumber}' is not assigned to an active stop on route '{targetRoute!.RouteCode}'.");
             }
         }
 
@@ -110,6 +144,28 @@ public class LoadPlanService : ILoadPlanService
         if (remainingTruckWeightKg <= 0m)
             throw new LoadPlanConflictException($"Truck '{truck.TruckCode}' has no remaining weight capacity.");
 
+        var existingObstacles = await _db.LoadingPlanItems
+            .AsNoTracking()
+            .Where(i =>
+                i.IsPlaced &&
+                i.LoadingPlan!.TruckId == truck.Id &&
+                (i.LoadingPlan.Status == LoadingPlanStatus.Confirmed || i.LoadingPlan.Status == LoadingPlanStatus.Dispatched) &&
+                i.Parcel!.Status != ParcelStatus.Delivered &&
+                !selectedIds.Contains(i.ParcelId))
+            .Select(i => new OccupiedSpaceInput
+            {
+                PositionXMm = MeasurementUnitConverter.MetresToMm(i.PositionXM),
+                PositionYMm = MeasurementUnitConverter.MetresToMm(i.PositionYM),
+                PositionZMm = MeasurementUnitConverter.MetresToMm(i.PositionZM),
+                OrientedLengthMm = MeasurementUnitConverter.MetresToMm(i.OrientedLengthM),
+                OrientedWidthMm = MeasurementUnitConverter.MetresToMm(i.OrientedWidthM),
+                OrientedHeightMm = MeasurementUnitConverter.MetresToMm(i.OrientedHeightM),
+                Fragile = i.Parcel!.Fragile,
+                RouteId = i.LoadingPlan!.RouteId,
+                StopSequence = i.RouteStopSequence
+            })
+            .ToListAsync(ct);
+
         var truckInput = new PackingTruckInput
         {
             TruckId = truck.Id,
@@ -117,7 +173,10 @@ public class LoadPlanService : ILoadPlanService
             LengthMm = MeasurementUnitConverter.MetresToMm(truck.Length),
             WidthMm = MeasurementUnitConverter.MetresToMm(truck.Width),
             HeightMm = MeasurementUnitConverter.MetresToMm(truck.Height),
-            MaxWeightCapacityKg = remainingTruckWeightKg
+            MaxWeightCapacityKg = remainingTruckWeightKg,
+            EnforceRouteLifo = request.RouteId.HasValue,
+            TargetRouteId = request.RouteId,
+            ExistingObstacles = existingObstacles
         };
 
         var parcelInputs = parcels.Select(p => new PackingParcelInput
@@ -128,7 +187,9 @@ public class LoadPlanService : ILoadPlanService
             WidthMm = MeasurementUnitConverter.MetresToMm(p.Width),
             HeightMm = MeasurementUnitConverter.MetresToMm(p.Height),
             WeightKg = p.Weight,
-            DeliverySequence = p.DeliverySequence,
+            DeliverySequence = routeStopMap is not null && routeStopMap.TryGetValue(p.Id, out var stopInfo)
+                ? stopInfo.SequenceNumber
+                : p.DeliverySequence,
             Fragile = p.Fragile
         }).ToList();
 
@@ -138,7 +199,7 @@ public class LoadPlanService : ILoadPlanService
 
         if (!request.SaveAsDraft)
         {
-            return MapUnsavedPreview(truck, packingResult, parcelLookup, now);
+            return MapUnsavedPreview(truck, packingResult, parcelLookup, now, existingOtherWeightKg, targetRoute, routeStopMap);
         }
 
         var planCode = await GeneratePlanCodeAsync(ct);
@@ -147,6 +208,7 @@ public class LoadPlanService : ILoadPlanService
             Id = Guid.NewGuid(),
             PlanCode = planCode,
             TruckId = truck.Id,
+            RouteId = request.RouteId,
             Status = LoadingPlanStatus.Draft,
             ParcelCount = packingResult.PlacedParcels.Count,
             UnplacedCount = packingResult.UnplacedParcels.Count,
@@ -160,7 +222,7 @@ public class LoadPlanService : ILoadPlanService
                 : 0m,
             CreatedAtUtc = now,
             UpdatedAtUtc = now,
-            Items = BuildPlanItems(packingResult)
+            Items = BuildPlanItems(packingResult, routeStopMap)
         };
 
         _db.LoadingPlans.Add(plan);
@@ -176,7 +238,7 @@ public class LoadPlanService : ILoadPlanService
                 DateTime.UtcNow), ct);
         }
 
-        return MapToResponse(plan, truck, parcelLookup);
+        return MapToResponse(plan, truck, parcelLookup, existingOtherWeightKg, targetRoute);
     }
 
     public async Task<List<LoadPlanResponse>> GetAllAsync(CancellationToken ct = default)
@@ -184,12 +246,33 @@ public class LoadPlanService : ILoadPlanService
         var plans = await _db.LoadingPlans
             .AsNoTracking()
             .Include(lp => lp.Truck)
+            .Include(lp => lp.Route)
             .Include(lp => lp.Items)
             .ThenInclude(i => i.Parcel)
             .OrderByDescending(lp => lp.CreatedAtUtc)
             .ToListAsync(ct);
 
-        return plans.Select(p => MapToResponse(p)).ToList();
+        var truckCodes = plans
+            .Select(p => p.Truck?.TruckCode)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct()
+            .ToList();
+
+        var activeParcelsByTruck = truckCodes.Count == 0
+            ? new Dictionary<string, List<(Guid Id, decimal Weight)>>()
+            : (await _db.Parcels
+                    .AsNoTracking()
+                    .Where(p => p.TruckId != null && truckCodes.Contains(p.TruckId) && p.Status != ParcelStatus.Delivered)
+                    .Select(p => new { p.TruckId, p.Id, p.Weight })
+                    .ToListAsync(ct))
+                .GroupBy(p => p.TruckId!)
+                .ToDictionary(g => g.Key, g => g.Select(x => (x.Id, x.Weight)).ToList());
+
+        return plans.Select(p =>
+        {
+            var otherWeight = ComputeOtherActiveWeightKg(p, activeParcelsByTruck);
+            return MapToResponse(p, otherActiveWeightKg: otherWeight);
+        }).ToList();
     }
 
     public async Task<LoadPlanResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
@@ -197,23 +280,46 @@ public class LoadPlanService : ILoadPlanService
         var plan = await _db.LoadingPlans
             .AsNoTracking()
             .Include(lp => lp.Truck)
+            .Include(lp => lp.Route)
             .Include(lp => lp.Items)
             .ThenInclude(i => i.Parcel)
             .FirstOrDefaultAsync(lp => lp.Id == id, ct);
 
-        return plan is null ? null : MapToResponse(plan);
+        if (plan is null)
+            return null;
+
+        var otherWeight = await GetOtherActiveWeightKgAsync(plan, ct);
+        return MapToResponse(plan, otherActiveWeightKg: otherWeight);
     }
 
     public async Task<LoadPlanResponse> ConfirmAsync(Guid id, CancellationToken ct = default)
     {
+        var planHeader = await _db.LoadingPlans
+            .AsNoTracking()
+            .Where(lp => lp.Id == id)
+            .Select(lp => new { lp.Id, lp.TruckId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new LoadPlanNotFoundException($"No loading plan exists with id '{id}'.");
+
         await using var tx = _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(ct)
             : null;
 
         try
         {
+            if (_db.Database.IsRelational())
+            {
+                await _db.Database.ExecuteSqlRawAsync(
+                    "SELECT 1 FROM trucks WHERE \"Id\" = {0} FOR UPDATE",
+                    planHeader.TruckId);
+                await _db.Database.ExecuteSqlRawAsync(
+                    "SELECT 1 FROM loading_plans WHERE \"Id\" = {0} FOR UPDATE",
+                    planHeader.Id);
+            }
+
             var plan = await _db.LoadingPlans
                 .Include(lp => lp.Truck)
+                .Include(lp => lp.Route)
                 .Include(lp => lp.Items)
                 .ThenInclude(i => i.Parcel)
                 .FirstOrDefaultAsync(lp => lp.Id == id, ct)
@@ -232,7 +338,16 @@ public class LoadPlanService : ILoadPlanService
             if (placedItems.Count == 0)
                 throw new LoadPlanConflictException("Cannot confirm a loading plan with zero placed parcels.");
 
-            var placedParcelIds = placedItems.Select(i => i.ParcelId).ToList();
+            var placedParcelIds = placedItems.Select(i => i.ParcelId).Distinct().OrderBy(pid => pid).ToList();
+            if (_db.Database.IsRelational())
+            {
+                foreach (var pid in placedParcelIds)
+                {
+                    await _db.Database.ExecuteSqlRawAsync(
+                        "SELECT 1 FROM parcels WHERE \"Id\" = {0} FOR UPDATE",
+                        pid);
+                }
+            }
             var conflictingPlanExists = await _db.LoadingPlanItems
                 .AsNoTracking()
                 .AnyAsync(i =>
@@ -244,6 +359,36 @@ public class LoadPlanService : ILoadPlanService
 
             if (conflictingPlanExists)
                 throw new LoadPlanConflictException("One or more placed parcels are already assigned to another active loading plan.");
+
+            if (plan.RouteId.HasValue)
+            {
+                var route = plan.Route
+                    ?? throw new LoadPlanConflictException("Associated route no longer exists.");
+
+                if (route.TruckId != plan.TruckId)
+                    throw new LoadPlanConflictException($"Route '{route.RouteCode}' no longer belongs to truck '{truck.TruckCode}'.");
+
+                if (route.Status is not (RouteStatus.Planned or RouteStatus.InProgress))
+                    throw new LoadPlanConflictException($"Route '{route.RouteCode}' is {route.Status} and cannot confirm loading plan '{plan.PlanCode}'.");
+
+                var currentStopAssignments = await _db.RouteStopParcels
+                    .AsNoTracking()
+                    .Where(sp =>
+                        sp.RouteStop.RouteId == route.Id &&
+                        placedParcelIds.Contains(sp.ParcelId) &&
+                        (sp.RouteStop.Status == RouteStopStatus.Pending || sp.RouteStop.Status == RouteStopStatus.Arrived))
+                    .Select(sp => new { sp.ParcelId, sp.RouteStop.SequenceNumber })
+                    .ToDictionaryAsync(x => x.ParcelId, x => x.SequenceNumber, ct);
+
+                foreach (var item in placedItems)
+                {
+                    if (!currentStopAssignments.TryGetValue(item.ParcelId, out var currentSeq))
+                        throw new LoadPlanConflictException($"Parcel '{item.Parcel?.TrackingNumber}' is no longer assigned to an active stop on route '{route.RouteCode}'. Regenerate the loading plan.");
+
+                    if (item.RouteStopSequence.HasValue && item.RouteStopSequence.Value != currentSeq)
+                        throw new LoadPlanConflictException($"Stop sequence for parcel '{item.Parcel?.TrackingNumber}' changed from #{item.RouteStopSequence.Value} to #{currentSeq}. Regenerate the loading plan.");
+                }
+            }
 
             decimal totalPlacedWeight = 0m;
             foreach (var item in placedItems)
@@ -311,7 +456,7 @@ public class LoadPlanService : ILoadPlanService
                     DateTime.UtcNow), ct);
             }
 
-            return MapToResponse(plan);
+            return MapToResponse(plan, otherActiveWeightKg: otherAssignedWeight);
         }
         catch
         {
@@ -355,16 +500,22 @@ public class LoadPlanService : ILoadPlanService
         return $"LP-{Guid.NewGuid():N}"[..18].ToUpperInvariant();
     }
 
-    private static List<LoadingPlanItem> BuildPlanItems(LoadPackingResult result)
+    private static List<LoadingPlanItem> BuildPlanItems(
+        LoadPackingResult result,
+        Dictionary<Guid, (int SequenceNumber, string StopName)>? routeStopMap = null)
     {
         var items = new List<LoadingPlanItem>();
         foreach (var p in result.PlacedParcels)
         {
+            (int SequenceNumber, string StopName) stopInfo = default;
+            var hasStop = routeStopMap is not null && routeStopMap.TryGetValue(p.ParcelId, out stopInfo);
             items.Add(new LoadingPlanItem
             {
                 Id = Guid.NewGuid(),
                 ParcelId = p.ParcelId,
                 LoadingSequence = p.LoadingSequence,
+                RouteStopSequence = hasStop ? stopInfo.SequenceNumber : null,
+                RouteStopName = hasStop ? stopInfo.StopName : null,
                 IsPlaced = true,
                 UnplacedReason = null,
                 PositionXM = MeasurementUnitConverter.MmToMetres(p.PositionXMm),
@@ -379,11 +530,15 @@ public class LoadPlanService : ILoadPlanService
 
         foreach (var u in result.UnplacedParcels)
         {
+            (int SequenceNumber, string StopName) stopInfo = default;
+            var hasStop = routeStopMap is not null && routeStopMap.TryGetValue(u.ParcelId, out stopInfo);
             items.Add(new LoadingPlanItem
             {
                 Id = Guid.NewGuid(),
                 ParcelId = u.ParcelId,
                 LoadingSequence = 0,
+                RouteStopSequence = hasStop ? stopInfo.SequenceNumber : null,
+                RouteStopName = hasStop ? stopInfo.StopName : null,
                 IsPlaced = false,
                 UnplacedReason = u.Reason.ToString(),
                 PositionXM = 0m,
@@ -403,13 +558,19 @@ public class LoadPlanService : ILoadPlanService
         Truck truck,
         LoadPackingResult result,
         Dictionary<Guid, Parcel> parcels,
-        DateTime now) => new()
+        DateTime now,
+        decimal otherActiveWeightKg = 0m,
+        CubeTwin.Api.Models.Route? route = null,
+        Dictionary<Guid, (int SequenceNumber, string StopName)>? routeStopMap = null) => new()
     {
         Id = null,
         PlanCode = "PREVIEW",
         IsSaved = false,
         TruckId = truck.Id,
         TruckCode = truck.TruckCode,
+        RouteId = route?.Id,
+        RouteCode = route?.RouteCode,
+        RouteName = route?.RouteName,
         RegistrationNumber = truck.RegistrationNumber,
         TruckLengthM = truck.Length,
         TruckWidthM = truck.Width,
@@ -419,7 +580,7 @@ public class LoadPlanService : ILoadPlanService
         UnplacedCount = result.UnplacedParcels.Count,
         TotalWeightKg = result.TotalLoadedWeightKg,
         MaxWeightCapacityKg = truck.MaxWeightCapacity,
-        RemainingWeightCapacityKg = Math.Max(0m, truck.MaxWeightCapacity - result.TotalLoadedWeightKg),
+        RemainingWeightCapacityKg = Math.Max(0m, truck.MaxWeightCapacity - otherActiveWeightKg - result.TotalLoadedWeightKg),
         UsedVolumeM3 = result.UsedVolumeM3,
         TruckVolumeM3 = result.TruckVolumeM3,
         RemainingVolumeM3 = result.RemainingVolumeM3,
@@ -436,6 +597,12 @@ public class LoadPlanService : ILoadPlanService
             TrackingNumber = p.TrackingNumber,
             Destination = parcels[p.ParcelId].Destination,
             DeliverySequence = p.DeliverySequence,
+            RouteStopSequence = routeStopMap is not null && routeStopMap.TryGetValue(p.ParcelId, out var stopInfo)
+                ? stopInfo.SequenceNumber
+                : null,
+            RouteStopName = routeStopMap is not null && routeStopMap.TryGetValue(p.ParcelId, out var stopNameInfo)
+                ? stopNameInfo.StopName
+                : null,
             Fragile = p.Fragile,
             LoadingSequence = p.LoadingSequence,
             IsPlaced = true,
@@ -456,6 +623,12 @@ public class LoadPlanService : ILoadPlanService
             TrackingNumber = u.TrackingNumber,
             Destination = parcels[u.ParcelId].Destination,
             DeliverySequence = u.DeliverySequence,
+            RouteStopSequence = routeStopMap is not null && routeStopMap.TryGetValue(u.ParcelId, out var stopInfo)
+                ? stopInfo.SequenceNumber
+                : null,
+            RouteStopName = routeStopMap is not null && routeStopMap.TryGetValue(u.ParcelId, out var stopNameInfo)
+                ? stopNameInfo.StopName
+                : null,
             Fragile = u.Fragile,
             LoadingSequence = 0,
             IsPlaced = false,
@@ -468,12 +641,50 @@ public class LoadPlanService : ILoadPlanService
         }).ToList()
     };
 
+    private async Task<decimal> GetOtherActiveWeightKgAsync(LoadingPlan plan, CancellationToken ct)
+    {
+        var truckCode = plan.Truck?.TruckCode;
+        if (string.IsNullOrWhiteSpace(truckCode))
+            return 0m;
+
+        var placedIds = plan.Items.Where(i => i.IsPlaced).Select(i => i.ParcelId).ToHashSet();
+        return await _db.Parcels
+            .AsNoTracking()
+            .Where(p => p.TruckId == truckCode && p.Status != ParcelStatus.Delivered && !placedIds.Contains(p.Id))
+            .SumAsync(p => p.Weight, ct);
+    }
+
+    private static decimal ComputeOtherActiveWeightKg(
+        LoadingPlan plan,
+        Dictionary<string, List<(Guid Id, decimal Weight)>> activeParcelsByTruck)
+    {
+        var truckCode = plan.Truck?.TruckCode;
+        if (string.IsNullOrWhiteSpace(truckCode) || !activeParcelsByTruck.TryGetValue(truckCode, out var parcels))
+            return 0m;
+
+        var placedIds = plan.Items.Where(i => i.IsPlaced).Select(i => i.ParcelId).ToHashSet();
+        return parcels.Where(p => !placedIds.Contains(p.Id)).Sum(p => p.Weight);
+    }
+
     private static LoadPlanResponse MapToResponse(
         LoadingPlan plan,
         Truck? truckOverride = null,
-        Dictionary<Guid, Parcel>? parcelOverrides = null)
+        Dictionary<Guid, Parcel>? parcelOverrides = null,
+        decimal otherActiveWeightKg = 0m,
+        CubeTwin.Api.Models.Route? routeOverride = null)
     {
         var truck = truckOverride ?? plan.Truck;
+        var route = routeOverride ?? plan.Route;
+        var activePlanWeightKg = plan.Status is LoadingPlanStatus.Confirmed or LoadingPlanStatus.Dispatched
+            ? plan.Items
+                .Where(i => i.IsPlaced)
+                .Sum(i =>
+                {
+                    var p = i.Parcel ?? (parcelOverrides is not null && parcelOverrides.TryGetValue(i.ParcelId, out var ov) ? ov : null);
+                    return p is not null && p.Status != ParcelStatus.Delivered ? p.Weight : 0m;
+                })
+            : plan.TotalWeightKg;
+        var remainingWeightKg = Math.Max(0m, plan.MaxWeightCapacityKg - otherActiveWeightKg - activePlanWeightKg);
         var items = plan.Items.Select(i =>
         {
             var parcel = i.Parcel ?? (parcelOverrides is not null && parcelOverrides.TryGetValue(i.ParcelId, out var p) ? p : null);
@@ -484,7 +695,9 @@ public class LoadPlanService : ILoadPlanService
                 ParcelId = i.ParcelId,
                 TrackingNumber = parcel?.TrackingNumber ?? string.Empty,
                 Destination = parcel?.Destination ?? string.Empty,
-                DeliverySequence = parcel?.DeliverySequence ?? 0,
+                DeliverySequence = i.RouteStopSequence ?? parcel?.DeliverySequence ?? 0,
+                RouteStopSequence = i.RouteStopSequence,
+                RouteStopName = i.RouteStopName,
                 Fragile = parcel?.Fragile ?? false,
                 LoadingSequence = i.LoadingSequence,
                 IsPlaced = i.IsPlaced,
@@ -508,6 +721,9 @@ public class LoadPlanService : ILoadPlanService
             IsSaved = true,
             TruckId = plan.TruckId,
             TruckCode = truck?.TruckCode ?? string.Empty,
+            RouteId = plan.RouteId,
+            RouteCode = route?.RouteCode,
+            RouteName = route?.RouteName,
             RegistrationNumber = truck?.RegistrationNumber ?? string.Empty,
             TruckLengthM = truck?.Length ?? 0m,
             TruckWidthM = truck?.Width ?? 0m,
@@ -517,7 +733,7 @@ public class LoadPlanService : ILoadPlanService
             UnplacedCount = plan.UnplacedCount,
             TotalWeightKg = plan.TotalWeightKg,
             MaxWeightCapacityKg = plan.MaxWeightCapacityKg,
-            RemainingWeightCapacityKg = Math.Max(0m, plan.MaxWeightCapacityKg - plan.TotalWeightKg),
+            RemainingWeightCapacityKg = remainingWeightKg,
             UsedVolumeM3 = plan.UsedVolumeM3,
             TruckVolumeM3 = plan.TruckVolumeM3,
             RemainingVolumeM3 = Math.Max(0m, plan.TruckVolumeM3 - plan.UsedVolumeM3),

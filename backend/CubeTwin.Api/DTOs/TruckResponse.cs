@@ -18,4 +18,11 @@ public class TruckResponse
     public int ParcelCount { get; set; }
     public decimal AssignedWeight { get; set; }     // kg
     public decimal RemainingWeight => Math.Max(0, MaxWeightCapacityKg - AssignedWeight); // kg, never negative
+
+    // Active one-to-one driver assignment (null when unassigned).
+    public Guid? AssignedDriverId { get; set; }
+    public string? AssignedDriverCode { get; set; }
+    public string? AssignedDriverName { get; set; }
+    public string? AssignedDriverPhoneNumber { get; set; }
+    public string? AssignedDriverLicenceStatus { get; set; }
 }

@@ -373,6 +373,12 @@ public partial class ControlTowerLlmValidator
             foreach (var p in snapshot.Parcels) ids.Add(p.Id.ToString());
             foreach (var t in snapshot.Trucks) ids.Add(t.Id.ToString());
             foreach (var lp in snapshot.LoadingPlans) ids.Add(lp.Id.ToString());
+            foreach (var r in snapshot.Routes ?? [])
+            {
+                ids.Add(r.Id.ToString());
+                foreach (var s in r.Stops) ids.Add(s.Id.ToString());
+            }
+            foreach (var a in snapshot.ActiveAlerts ?? []) ids.Add(a.Id.ToString());
         }
 
         return ids;

@@ -53,8 +53,9 @@ public class ParcelDetectionService : IParcelDetectionService
         return new DetectionResultDto
         {
             ModelAvailable = false,
-            StatusMessage = $"Pretrained AI inference service is unavailable at '{_options.InferenceServiceUrl}'. Start CubeTwin/vision-service or enter measurements manually.",
-            Warnings = ["Pretrained AI inference service unreachable; no measurements were estimated."],
+            ModelUsed = "Python AI Inference Service (Grounding DINO Tiny + Depth Anything V2 + OpenCV)",
+            StatusMessage = $"Python AI inference service is unavailable at '{_options.InferenceServiceUrl}'. Start it with: cd CubeTwin/vision-service && uvicorn app:app --host 127.0.0.1 --port 8001 (or enter measurements manually).",
+            Warnings = ["Python AI inference service unreachable; no measurements were estimated."],
             ImageWidthPx = w,
             ImageHeightPx = h,
             RequiresManualHeight = true
@@ -69,6 +70,7 @@ public class ParcelDetectionService : IParcelDetectionService
             return new DetectionResultDto
             {
                 ModelAvailable = false,
+                ModelUsed = "Python AI Inference Service (Grounding DINO Tiny + Depth Anything V2 + OpenCV)",
                 StatusMessage = _onnxInference.ModelStatusMessage,
                 ImageWidthPx = w,
                 ImageHeightPx = h,

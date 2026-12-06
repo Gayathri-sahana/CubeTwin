@@ -54,6 +54,14 @@ export type ConveyorVisionParcel = {
   volumeCm3: number;
   volumeM3: number;
   fragile: boolean;
+  truckId: string | null;
+  deliverySequence: number | null;
+  routeId: string | null;
+  routeCode: string | null;
+  routeName: string | null;
+  routeStopId: string | null;
+  routeStopSequence: number | null;
+  routeStopName: string | null;
   status: ParcelStatus;
   registrationMethod: RegistrationMethod;
   measurementStatus: MeasurementStatus;
@@ -90,6 +98,9 @@ export type ManualParcelRegistrationInput = {
   heightM: number;
   weightKg: number;
   fragile: boolean;
+  truckId?: string | null;
+  routeId?: string | null;
+  routeStopId?: string | null;
 };
 
 export type UpdateEstimatedDimensionsInput = {
@@ -101,6 +112,10 @@ export type UpdateEstimatedDimensionsInput = {
   category?: string;
   description?: string;
   fragile: boolean;
+  syncRouteAssignment?: boolean;
+  truckId?: string | null;
+  routeId?: string | null;
+  routeStopId?: string | null;
 };
 
 export type VerifyParcelMeasurementsInput = UpdateEstimatedDimensionsInput & {

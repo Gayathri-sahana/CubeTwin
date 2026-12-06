@@ -20,6 +20,7 @@ import ContextRecommendationsPanel from "@/components/control-tower/ContextRecom
 import ExceptionDetailDrawer from "@/components/control-tower/ExceptionDetailDrawer";
 import OperationalBriefPanel from "@/components/control-tower/OperationalBriefPanel";
 import {
+  EntityTypeBadge,
   HealthStatusBadge,
   SeverityBadge,
 } from "@/components/control-tower/SeverityBadge";
@@ -37,6 +38,13 @@ import {
   type ControlTowerSeverity,
 } from "@/lib/types/control-tower";
 import { useControlTowerRealtime } from "@/lib/signalr/useControlTowerRealtime";
+import {
+  CONTROL_TOWER_ENTITY_TYPES,
+  filterControlTowerExceptions,
+  formatEntityTypeLabel,
+  getAvailableControlTowerCategories,
+  parseCorrelatedAlertTags,
+} from "@/lib/utils/control-tower-filters";
 
 const POLL_INTERVAL_MS = 45_000;
 
@@ -225,31 +233,20 @@ export default function ControlTowerPage() {
     }
   }
 
-  const availableCategories = useMemo(() => {
-    const set = new Set<string>([
-      "Parcel Operations",
-      "Conveyor Vision",
-      "Load Planning",
-      "Fleet & Capacity",
-    ]);
-    for (const ex of exceptions) {
-      if (ex.category) set.add(ex.category);
-    }
-    return Array.from(set);
-  }, [exceptions]);
+  const availableCategories = useMemo(
+    () => getAvailableControlTowerCategories(exceptions),
+    [exceptions],
+  );
 
-  const availableEntityTypes = ["Parcel", "Truck", "LoadingPlan"];
+  const availableEntityTypes = CONTROL_TOWER_ENTITY_TYPES;
 
-  const visibleExceptions = useMemo(() => {
-    const term = searchQuery.trim().toLowerCase();
-    if (!term) return exceptions;
-    return exceptions.filter(
-      (ex) =>
-        ex.entityDisplayName.toLowerCase().includes(term) ||
-        ex.summary.toLowerCase().includes(term) ||
-        ex.ruleCode.toLowerCase().includes(term),
-    );
-  }, [exceptions, searchQuery]);
+  const visibleExceptions = useMemo(
+    () =>
+      filterControlTowerExceptions(exceptions, {
+        searchQuery,
+      }),
+    [exceptions, searchQuery],
+  );
 
   const hasActiveFilters =
     severityFilter !== "" ||
@@ -516,7 +513,7 @@ export default function ControlTowerPage() {
                 <option value="">All entity types</option>
                 {availableEntityTypes.map((et) => (
                   <option key={et} value={et}>
-                    {et}
+                    {formatEntityTypeLabel(et)}
                   </option>
                 ))}
               </select>
@@ -533,7 +530,7 @@ export default function ControlTowerPage() {
                 <p className="mt-1 text-xs text-slate-500">
                   {hasActiveFilters
                     ? "Try clearing or adjusting your filter criteria."
-                    : "All parcels, trucks, and loading plans are within normal thresholds."}
+                    : "All parcels, trucks, routes, loading plans, and alerts are within normal thresholds."}
                 </p>
               </div>
             ) : (
@@ -552,6 +549,7 @@ export default function ControlTowerPage() {
                   <tbody className="divide-y divide-slate-100">
                     {visibleExceptions.map((ex) => {
                       const isSelected = selectedException?.id === ex.id;
+                      const correlatedAlerts = parseCorrelatedAlertTags(ex.rootCause);
                       return (
                         <tr
                           key={ex.id}
@@ -567,12 +565,17 @@ export default function ControlTowerPage() {
                             {ex.category}
                           </td>
                           <td className="whitespace-nowrap py-3 pr-4">
-                            <span className="font-semibold text-slate-900">
-                              {ex.entityDisplayName}
-                            </span>
-                            <span className="ml-1.5 text-xs text-slate-500">
-                              ({ex.entityType})
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-slate-900">
+                                {ex.entityDisplayName}
+                              </span>
+                              <EntityTypeBadge entityType={ex.entityType} />
+                              {correlatedAlerts.length > 0 && (
+                                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 border border-rose-200">
+                                  +{correlatedAlerts.length} alert{correlatedAlerts.length > 1 ? "s" : ""}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="max-w-md py-3 pr-4 text-xs text-slate-700">
                             {ex.summary}

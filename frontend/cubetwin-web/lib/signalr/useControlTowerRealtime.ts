@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { HubConnection } from "@microsoft/signalr";
 import {
   CONTROL_TOWER_EVENT_NAME,
-  createControlTowerConnection,
+  subscribeControlTowerRealtime,
   type ControlTowerUpdateEvent,
   type RealtimeConnectionState,
 } from "./control-tower-connection";
@@ -16,7 +16,7 @@ export type UseControlTowerRealtimeOptions = {
 
 export function useControlTowerRealtime({
   onUpdate,
-  connectionFactory = createControlTowerConnection,
+  connectionFactory,
 }: UseControlTowerRealtimeOptions) {
   const [connectionState, setConnectionState] =
     useState<RealtimeConnectionState>("Offline");
@@ -35,13 +35,21 @@ export function useControlTowerRealtime({
   }, [connectionFactory]);
 
   useEffect(() => {
+    const handleEvent = (event: ControlTowerUpdateEvent) => {
+      setLastEvent(event);
+      onUpdateRef.current(event);
+    };
+
+    if (!factoryRef.current) {
+      return subscribeControlTowerRealtime(handleEvent, setConnectionState);
+    }
+
     let disposed = false;
     const connection = factoryRef.current();
 
     const handleUpdate = (event: ControlTowerUpdateEvent) => {
       if (disposed) return;
-      setLastEvent(event);
-      onUpdateRef.current(event);
+      handleEvent(event);
     };
 
     connection.on(CONTROL_TOWER_EVENT_NAME, handleUpdate);
@@ -55,7 +63,7 @@ export function useControlTowerRealtime({
       if (!disposed) setConnectionState("Offline");
     });
 
-    connection
+    const startPromise = connection
       .start()
       .then(() => {
         if (!disposed) setConnectionState("Connected");
@@ -67,7 +75,9 @@ export function useControlTowerRealtime({
     return () => {
       disposed = true;
       connection.off(CONTROL_TOWER_EVENT_NAME, handleUpdate);
-      void connection.stop().catch(() => {});
+      void startPromise.finally(() => {
+        void connection.stop().catch(() => {});
+      });
     };
   }, []);
 

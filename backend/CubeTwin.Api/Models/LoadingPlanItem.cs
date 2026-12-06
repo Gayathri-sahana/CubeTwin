@@ -8,6 +8,8 @@ public class LoadingPlanItem
     public Guid ParcelId { get; set; }
     public Parcel? Parcel { get; set; }
     public int LoadingSequence { get; set; }
+    public int? RouteStopSequence { get; set; }
+    public string? RouteStopName { get; set; }
     public bool IsPlaced { get; set; }
     public string? UnplacedReason { get; set; }
     public decimal PositionXM { get; set; }

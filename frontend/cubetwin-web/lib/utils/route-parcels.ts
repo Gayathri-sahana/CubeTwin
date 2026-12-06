@@ -19,14 +19,20 @@ export function getActiveTruckParcels(
 }
 
 /**
- * Returns active truck parcels that are not already assigned to a stop in the current route.
+ * Returns active (non-Delivered) parcels that are either unassigned or assigned to the given truck code,
+ * and are not already assigned to a stop in the current route.
  */
 export function getAssignableParcelsForRoute(
   parcels: Parcel[],
   routeTruckCode: string | null,
   assignedParcelIdsInRoute: ReadonlySet<string>,
 ): Parcel[] {
-  return getActiveTruckParcels(parcels, routeTruckCode).filter(
-    (p) => !assignedParcelIdsInRoute.has(p.id),
+  if (!routeTruckCode) return [];
+  const normalizedCode = routeTruckCode.toUpperCase();
+  return parcels.filter(
+    (p) =>
+      p.status !== "Delivered" &&
+      !assignedParcelIdsInRoute.has(p.id) &&
+      (p.truckId === null || p.truckId.toUpperCase() === normalizedCode),
   );
 }

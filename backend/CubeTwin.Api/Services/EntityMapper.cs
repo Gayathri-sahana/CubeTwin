@@ -40,7 +40,11 @@ public static class EntityMapper
         parcel.TruckId = string.IsNullOrWhiteSpace(request.TruckId) ? null : request.TruckId.Trim();
     }
 
-    public static TruckResponse ToResponse(Truck truck, int parcelCount, decimal assignedWeight) => new()
+    public static TruckResponse ToResponse(
+        Truck truck,
+        int parcelCount,
+        decimal assignedWeight,
+        DriverAssignment? activeDriverAssignment = null) => new()
     {
         Id = truck.Id,
         TruckCode = truck.TruckCode,
@@ -52,7 +56,14 @@ public static class EntityMapper
         MaxWeightCapacityKg = truck.MaxWeightCapacity,
         Status = truck.Status,
         ParcelCount = parcelCount,
-        AssignedWeight = assignedWeight
+        AssignedWeight = assignedWeight,
+        AssignedDriverId = activeDriverAssignment?.DriverId,
+        AssignedDriverCode = activeDriverAssignment?.Driver?.DriverCode,
+        AssignedDriverName = activeDriverAssignment?.Driver?.FullName,
+        AssignedDriverPhoneNumber = activeDriverAssignment?.Driver?.PhoneNumber,
+        AssignedDriverLicenceStatus = activeDriverAssignment?.Driver is null
+            ? null
+            : DriverService.ComputeLicenceStatus(activeDriverAssignment.Driver.LicenceExpiryDate)
     };
 
     public static void ApplyToEntity(CreateTruckRequest request, Truck truck)

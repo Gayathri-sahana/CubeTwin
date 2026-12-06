@@ -34,9 +34,10 @@ public class ConveyorVisionController : ControllerBase
         [FromQuery] string? search,
         [FromQuery] RegistrationMethod? method,
         [FromQuery] MeasurementStatus? status,
-        CancellationToken ct)
+        [FromQuery] bool excludeVerified = false,
+        CancellationToken ct = default)
     {
-        return await _registration.GetAllAsync(search, method, status, ct);
+        return await _registration.GetAllAsync(search, method, status, excludeVerified, ct);
     }
 
     // GET /api/conveyor-vision/parcels/{id}
@@ -72,6 +73,15 @@ public class ConveyorVisionController : ControllerBase
             {
                 Status = StatusCodes.Status409Conflict,
                 Title = ex.Title,
+                Detail = ex.Message
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Invalid parcel registration",
                 Detail = ex.Message
             });
         }
@@ -174,6 +184,15 @@ public class ConveyorVisionController : ControllerBase
             {
                 Status = StatusCodes.Status409Conflict,
                 Title = ex.Title,
+                Detail = ex.Message
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Invalid measurement update",
                 Detail = ex.Message
             });
         }

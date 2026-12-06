@@ -33,6 +33,10 @@ public class ManualParcelRegistrationRequest
     public decimal WeightKg { get; set; }
 
     public bool Fragile { get; set; }
+
+    public Guid? TruckId { get; set; }
+    public Guid? RouteId { get; set; }
+    public Guid? RouteStopId { get; set; }
 }
 
 public class UpdateEstimatedDimensionsRequest
@@ -59,6 +63,11 @@ public class UpdateEstimatedDimensionsRequest
     public string? Description { get; set; }
 
     public bool Fragile { get; set; }
+
+    public bool SyncRouteAssignment { get; set; }
+    public Guid? TruckId { get; set; }
+    public Guid? RouteId { get; set; }
+    public Guid? RouteStopId { get; set; }
 }
 
 public class VerifyParcelMeasurementsRequest : UpdateEstimatedDimensionsRequest
@@ -128,6 +137,14 @@ public class ConveyorVisionParcelResponse
     public decimal VolumeCm3 { get; set; }
     public decimal VolumeM3 { get; set; }
     public bool Fragile { get; set; }
+    public Guid? TruckId { get; set; }
+    public int? DeliverySequence { get; set; }
+    public Guid? RouteId { get; set; }
+    public string? RouteCode { get; set; }
+    public string? RouteName { get; set; }
+    public Guid? RouteStopId { get; set; }
+    public int? RouteStopSequence { get; set; }
+    public string? RouteStopName { get; set; }
     public ParcelStatus Status { get; set; }
     public RegistrationMethod RegistrationMethod { get; set; }
     public MeasurementStatus MeasurementStatus { get; set; }

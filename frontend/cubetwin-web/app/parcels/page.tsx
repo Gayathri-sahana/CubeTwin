@@ -16,6 +16,7 @@ import {
   getParcels,
   updateParcel,
 } from "@/lib/api/parcels";
+import { type ParcelSaveWorkflowResult } from "@/lib/utils/parcel-route-workflow";
 import { parcelStatuses, type Parcel, type ParcelInput, type ParcelStatus } from "@/lib/types/parcel";
 import { formatDimensionsM } from "@/lib/utils/units";
 import StatusBadge from "@/components/parcels/StatusBadge";
@@ -90,7 +91,8 @@ export default function ParcelsPage() {
       query === "" ||
       p.trackingNumber.toLowerCase().includes(query) ||
       p.destination.toLowerCase().includes(query) ||
-      (p.truckId ?? "").toLowerCase().includes(query);
+      (p.truckId ?? "").toLowerCase().includes(query) ||
+      (p.routeCode ?? "").toLowerCase().includes(query);
     const matchesStatus = statusFilter === "All" || p.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
@@ -110,17 +112,33 @@ export default function ParcelsPage() {
     setEditingParcel(null);
   }
 
-  // Called by the form. If this throws, the form stays open and shows the error.
-  async function saveParcel(input: ParcelInput) {
+  // Called by the form. Atomic backend persistence for parcel + routeStopParcel via POST/PUT /api/parcels.
+  async function saveParcel(
+    input: ParcelInput,
+  ): Promise<ParcelSaveWorkflowResult | void> {
     if (editingParcel) {
       await updateParcel(editingParcel.id, input);
       showSuccess(`Parcel ${input.trackingNumber} updated.`);
-    } else {
-      await createParcel(input);
-      showSuccess(`Parcel ${input.trackingNumber} added.`);
+      closeForm();
+      await loadParcels();
+      return { status: "completed", parcel: editingParcel, routeAssigned: Boolean(input.routeId) };
     }
+
+    const created = await createParcel(input);
+    showSuccess(
+      created.routeCode
+        ? `Parcel ${created.trackingNumber} added and assigned to ${created.routeCode}.`
+        : `Parcel ${created.trackingNumber} added.`,
+    );
     closeForm();
     await loadParcels();
+    return { status: "completed", parcel: created, routeAssigned: Boolean(created.routeId) };
+  }
+
+  async function handleRecoveryResolved() {
+    closeForm();
+    await loadParcels();
+    showSuccess("Parcel list updated.");
   }
 
   function askDelete(parcel: Parcel) {
@@ -259,12 +277,13 @@ export default function ParcelsPage() {
               <thead>
                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
                   <th className="py-2 pr-4 font-medium">Tracking Number</th>
+                  <th className="py-2 pr-4 font-medium">Truck</th>
+                  <th className="py-2 pr-4 font-medium">Route ID</th>
                   <th className="py-2 pr-4 font-medium">Destination</th>
+                  <th className="py-2 pr-4 font-medium">Stop Sequence</th>
                   <th className="py-2 pr-4 font-medium">Dimensions</th>
                   <th className="py-2 pr-4 font-medium">Weight</th>
-                  <th className="py-2 pr-4 font-medium">Delivery Seq.</th>
                   <th className="py-2 pr-4 font-medium">Status</th>
-                  <th className="py-2 pr-4 font-medium">Truck</th>
                   <th className="py-2 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -285,16 +304,37 @@ export default function ParcelsPage() {
                         </span>
                       )}
                     </td>
-                    <td className="py-3 pr-4 text-slate-700">{p.destination}</td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {p.truckId ?? <span className="text-slate-400">Unassigned</span>}
+                    </td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {p.routeCode ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
+                          {p.routeCode}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Unassigned</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-slate-700">
+                      {p.routeId ? (
+                        p.destination
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-slate-700">
+                      {p.routeStopSequence ? (
+                        `#${p.routeStopSequence}${p.routeStopName ? ` · ${p.routeStopName}` : ""}`
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
                       {formatDimensionsM(p.lengthM, p.widthM, p.heightM)}
                     </td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{p.weightKg} kg</td>
-                    <td className="py-3 pr-4 text-slate-700">{p.deliverySequence}</td>
                     <td className="py-3 pr-4"><StatusBadge status={p.status} /></td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
-                      {p.truckId ?? <span className="text-slate-400">Unassigned</span>}
-                    </td>
                     <td className="py-3">
                       <div className="flex justify-end gap-1">
                         <button
@@ -330,6 +370,7 @@ export default function ParcelsPage() {
           parcel={editingParcel}
           existingParcels={parcels}
           onSave={saveParcel}
+          onRecoveryResolved={handleRecoveryResolved}
           onCancel={closeForm}
         />
       )}

@@ -5,7 +5,21 @@ public enum UnplacedReason
     ExceedsBayDimensions,
     ExceedsWeightCapacity,
     NoValidSpace,
-    UnsupportedPlacement
+    UnsupportedPlacement,
+    LifoAccessibilityViolation
+}
+
+public class OccupiedSpaceInput
+{
+    public decimal PositionXMm { get; set; }
+    public decimal PositionYMm { get; set; }
+    public decimal PositionZMm { get; set; }
+    public decimal OrientedLengthMm { get; set; }
+    public decimal OrientedWidthMm { get; set; }
+    public decimal OrientedHeightMm { get; set; }
+    public bool Fragile { get; set; }
+    public Guid? RouteId { get; set; }
+    public int? StopSequence { get; set; }
 }
 
 public class PackingTruckInput
@@ -16,6 +30,9 @@ public class PackingTruckInput
     public decimal WidthMm { get; set; }
     public decimal HeightMm { get; set; }
     public decimal MaxWeightCapacityKg { get; set; }
+    public bool EnforceRouteLifo { get; set; }
+    public Guid? TargetRouteId { get; set; }
+    public List<OccupiedSpaceInput> ExistingObstacles { get; set; } = [];
 }
 
 public class PackingParcelInput

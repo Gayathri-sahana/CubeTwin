@@ -9,7 +9,12 @@ namespace CubeTwin.Api.Services;
 public interface IParcelRegistrationService
 {
     Task<ConveyorVisionDashboardDto> GetDashboardAsync(CancellationToken ct = default);
-    Task<List<ConveyorVisionParcelResponse>> GetAllAsync(string? search, RegistrationMethod? method, MeasurementStatus? status, CancellationToken ct = default);
+    Task<List<ConveyorVisionParcelResponse>> GetAllAsync(
+        string? search,
+        RegistrationMethod? method,
+        MeasurementStatus? status,
+        bool excludeVerified = false,
+        CancellationToken ct = default);
     Task<ConveyorVisionParcelResponse?> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<List<ParcelResponse>> GetLoadPlannerReadyParcelsAsync(CancellationToken ct = default);
     Task<ConveyorVisionParcelResponse> RegisterManualAsync(ManualParcelRegistrationRequest request, CancellationToken ct = default);
@@ -61,7 +66,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
         var parcels = await _db.Parcels.AsNoTracking().ToListAsync(ct);
         var activePlacedSet = (await GetActivePlacedParcelIdsAsync(ct)).ToHashSet();
 
-        var mapped = parcels.Select(MapToResponse).ToList();
+        var mapped = await MapToResponsesAsync(parcels, ct);
         var (pythonAvailable, pythonMsg) = _pythonVision is not null
             ? await _pythonVision.CheckHealthAsync(ct)
             : (false, "Pretrained AI inference service is not configured.");
@@ -90,6 +95,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
         string? search,
         RegistrationMethod? method,
         MeasurementStatus? status,
+        bool excludeVerified = false,
         CancellationToken ct = default)
     {
         var query = _db.Parcels.AsNoTracking().AsQueryable();
@@ -99,6 +105,9 @@ public class ParcelRegistrationService : IParcelRegistrationService
 
         if (status.HasValue)
             query = query.Where(p => p.MeasurementStatus == status.Value);
+
+        if (excludeVerified)
+            query = query.Where(p => p.MeasurementStatus != MeasurementStatus.VERIFIED);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -114,13 +123,13 @@ public class ParcelRegistrationService : IParcelRegistrationService
             .OrderByDescending(p => p.UpdatedAtUtc)
             .ToListAsync(ct);
 
-        return items.Select(MapToResponse).ToList();
+        return await MapToResponsesAsync(items, ct);
     }
 
     public async Task<ConveyorVisionParcelResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
     {
         var parcel = await _db.Parcels.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
-        return parcel is null ? null : MapToResponse(parcel);
+        return parcel is null ? null : await MapToResponseAsync(parcel, ct);
     }
 
     public async Task<List<ParcelResponse>> GetLoadPlannerReadyParcelsAsync(CancellationToken ct = default)
@@ -137,7 +146,21 @@ public class ParcelRegistrationService : IParcelRegistrationService
             .OrderBy(p => p.DeliverySequence)
             .ToListAsync(ct);
 
-        return parcels.Select(EntityMapper.ToResponse).ToList();
+        var routeLinks = await LoadRouteLinksAsync(parcels.Select(p => p.Id).ToList(), ct);
+        return parcels.Select(p =>
+        {
+            var resp = EntityMapper.ToResponse(p);
+            if (routeLinks.TryGetValue(p.Id, out var link))
+            {
+                resp.RouteId = link.RouteId;
+                resp.RouteCode = link.RouteCode;
+                resp.RouteName = link.RouteName;
+                resp.RouteStopId = link.RouteStopId;
+                resp.RouteStopSequence = link.RouteStopSequence;
+                resp.RouteStopName = link.RouteStopName;
+            }
+            return resp;
+        }).ToList();
     }
 
     private Task<List<Guid>> GetActivePlacedParcelIdsAsync(CancellationToken ct) =>
@@ -191,19 +214,50 @@ public class ParcelRegistrationService : IParcelRegistrationService
         };
 
         _dimensions.UpdateCalculatedVolume(parcel);
-        _db.Parcels.Add(parcel);
+
+        await using var tx = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+
         try
         {
+            await ApplyTruckAndRouteAsync(
+                parcel,
+                request.TruckId,
+                request.RouteId,
+                request.RouteStopId,
+                syncRouteAssignment: request.RouteId.HasValue || request.RouteStopId.HasValue || request.TruckId.HasValue,
+                newWeightKg: request.WeightKg,
+                isCreate: true,
+                ct);
+
+            _db.Parcels.Add(parcel);
             await _db.SaveChangesAsync(ct);
+
+            if (_alerts is not null && !string.IsNullOrWhiteSpace(parcel.TruckId))
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(parcel.TruckId, ct);
+            }
+
+            if (tx is not null)
+                await tx.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
             if (await _db.Parcels.AnyAsync(p => p.TrackingNumber.ToLower() == lowerTrackingNumber, ct))
             {
                 throw new ParcelRegistrationConflictException(
                     "Duplicate tracking number",
                     $"A parcel with tracking number '{trackingNumber}' already exists.");
             }
+            throw;
+        }
+        catch
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
             throw;
         }
 
@@ -217,7 +271,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
                 DateTime.UtcNow), ct);
         }
 
-        return MapToResponse(parcel);
+        return await MapToResponseAsync(parcel, ct);
     }
 
     public async Task<ConveyorVisionParcelResponse> CreateImageDraftAsync(
@@ -270,7 +324,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
                 DateTime.UtcNow), ct);
         }
 
-        return MapToResponse(parcel);
+        return await MapToResponseAsync(parcel, ct);
     }
 
     public async Task<ConveyorVisionParcelResponse?> ProcessImageAsync(
@@ -368,7 +422,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
                 DateTime.UtcNow), ct);
         }
 
-        return MapToResponse(parcel);
+        return await MapToResponseAsync(parcel, ct);
     }
 
     public async Task<ConveyorVisionParcelResponse?> UpdateMeasurementsAsync(
@@ -379,32 +433,54 @@ public class ParcelRegistrationService : IParcelRegistrationService
         var parcel = await _db.Parcels.FirstOrDefaultAsync(p => p.Id == id, ct);
         if (parcel is null) return null;
 
-        await ValidateTruckWeightCapacityAsync(parcel, request.WeightKg, ct);
-
+        var previousTruckCode = parcel.TruckId;
         var weightChanged = parcel.Weight != request.WeightKg;
-        ApplyEditableFields(parcel, request);
-        if (parcel.MeasurementStatus == MeasurementStatus.PENDING)
-            parcel.MeasurementStatus = MeasurementStatus.ESTIMATED;
+        var managingRouteInline = request.SyncRouteAssignment || request.RouteId.HasValue || request.RouteStopId.HasValue || request.TruckId.HasValue;
 
-        _dimensions.UpdateCalculatedVolume(parcel);
-        parcel.UpdatedAtUtc = DateTime.UtcNow;
-
-        var needsCapacitySync = _alerts is not null &&
-                                weightChanged &&
-                                !string.IsNullOrWhiteSpace(parcel.TruckId) &&
-                                parcel.Status != ParcelStatus.Delivered;
-
-        await using var tx = needsCapacitySync && _db.Database.IsRelational()
+        await using var tx = _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(ct)
             : null;
 
         try
         {
+            if (managingRouteInline)
+            {
+                await ApplyTruckAndRouteAsync(
+                    parcel,
+                    request.TruckId,
+                    request.RouteId,
+                    request.RouteStopId,
+                    request.SyncRouteAssignment,
+                    request.WeightKg,
+                    isCreate: false,
+                    ct);
+            }
+            else
+            {
+                await ValidateTruckWeightCapacityAsync(parcel, request.WeightKg, ct);
+            }
+
+            ApplyEditableFields(parcel, request);
+            if (parcel.MeasurementStatus == MeasurementStatus.PENDING)
+                parcel.MeasurementStatus = MeasurementStatus.ESTIMATED;
+
+            _dimensions.UpdateCalculatedVolume(parcel);
+            parcel.UpdatedAtUtc = DateTime.UtcNow;
+
             await _db.SaveChangesAsync(ct);
 
-            if (needsCapacitySync)
+            if (_alerts is not null && (weightChanged || !string.Equals(previousTruckCode, parcel.TruckId, StringComparison.OrdinalIgnoreCase)))
             {
-                await _alerts!.SyncTruckCapacityAlertAsync(parcel.TruckId!, ct);
+                if (!string.IsNullOrWhiteSpace(previousTruckCode) &&
+                    !string.Equals(previousTruckCode, parcel.TruckId, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode, ct);
+                }
+
+                if (!string.IsNullOrWhiteSpace(parcel.TruckId) && parcel.Status != ParcelStatus.Delivered)
+                {
+                    await _alerts.SyncTruckCapacityAlertAsync(parcel.TruckId, ct);
+                }
             }
 
             if (tx is not null)
@@ -427,7 +503,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
                 DateTime.UtcNow), ct);
         }
 
-        return MapToResponse(parcel);
+        return await MapToResponseAsync(parcel, ct);
     }
 
     public async Task<ConveyorVisionParcelResponse?> VerifyMeasurementsAsync(
@@ -441,19 +517,37 @@ public class ParcelRegistrationService : IParcelRegistrationService
         var parcel = await _db.Parcels.FirstOrDefaultAsync(p => p.Id == id, ct);
         if (parcel is null) return null;
 
-        await ValidateTruckWeightCapacityAsync(parcel, request.WeightKg, ct);
+        var previousTruckCode = parcel.TruckId;
+        var managingRouteInline = request.SyncRouteAssignment || request.RouteId.HasValue || request.RouteStopId.HasValue || request.TruckId.HasValue;
 
-        ApplyEditableFields(parcel, request);
-        parcel.MeasurementStatus = MeasurementStatus.VERIFIED;
-        _dimensions.UpdateCalculatedVolume(parcel);
-        parcel.UpdatedAtUtc = DateTime.UtcNow;
-
-        await using var tx = _alerts is not null && _db.Database.IsRelational()
+        await using var tx = _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(ct)
             : null;
 
         try
         {
+            if (managingRouteInline)
+            {
+                await ApplyTruckAndRouteAsync(
+                    parcel,
+                    request.TruckId,
+                    request.RouteId,
+                    request.RouteStopId,
+                    request.SyncRouteAssignment,
+                    request.WeightKg,
+                    isCreate: false,
+                    ct);
+            }
+            else
+            {
+                await ValidateTruckWeightCapacityAsync(parcel, request.WeightKg, ct);
+            }
+
+            ApplyEditableFields(parcel, request);
+            parcel.MeasurementStatus = MeasurementStatus.VERIFIED;
+            _dimensions.UpdateCalculatedVolume(parcel);
+            parcel.UpdatedAtUtc = DateTime.UtcNow;
+
             await _db.SaveChangesAsync(ct);
 
             if (_alerts is not null)
@@ -467,6 +561,12 @@ public class ParcelRegistrationService : IParcelRegistrationService
                     $"ParcelDimensionDetectionFailed:{parcel.Id:D}",
                     resolutionNotes,
                     ct);
+
+                if (!string.IsNullOrWhiteSpace(previousTruckCode) &&
+                    !string.Equals(previousTruckCode, parcel.TruckId, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode, ct);
+                }
 
                 if (!string.IsNullOrWhiteSpace(parcel.TruckId) && parcel.Status != ParcelStatus.Delivered)
                 {
@@ -494,7 +594,7 @@ public class ParcelRegistrationService : IParcelRegistrationService
                 DateTime.UtcNow), ct);
         }
 
-        return MapToResponse(parcel);
+        return await MapToResponseAsync(parcel, ct);
     }
 
     public async Task<(Stream Stream, string ContentType)?> OpenImageAsync(Guid id, CancellationToken ct = default)
@@ -543,7 +643,114 @@ public class ParcelRegistrationService : IParcelRegistrationService
         return (max ?? 0) + 1;
     }
 
-    private ConveyorVisionParcelResponse MapToResponse(Parcel parcel)
+    private sealed record RouteLinkInfo(
+        Guid RouteId,
+        string RouteCode,
+        string RouteName,
+        Guid RouteStopId,
+        int RouteStopSequence,
+        string RouteStopName);
+
+    private async Task<Dictionary<Guid, RouteLinkInfo>> LoadRouteLinksAsync(
+        IReadOnlyCollection<Guid> parcelIds,
+        CancellationToken ct)
+    {
+        if (parcelIds.Count == 0)
+            return new Dictionary<Guid, RouteLinkInfo>();
+
+        var rows = await _db.RouteStopParcels
+            .AsNoTracking()
+            .Where(sp => parcelIds.Contains(sp.ParcelId))
+            .Select(sp => new
+            {
+                sp.ParcelId,
+                sp.AssignedAt,
+                RouteId = sp.RouteStop.Route.Id,
+                RouteCode = sp.RouteStop.Route.RouteCode,
+                RouteName = sp.RouteStop.Route.RouteName,
+                RouteStatus = sp.RouteStop.Route.Status,
+                StopId = sp.RouteStopId,
+                StopSeq = sp.RouteStop.SequenceNumber,
+                StopName = sp.RouteStop.StopName
+            })
+            .ToListAsync(ct);
+
+        return rows
+            .GroupBy(x => x.ParcelId)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var best = g
+                        .OrderByDescending(x => x.RouteStatus == RouteStatus.Planned || x.RouteStatus == RouteStatus.InProgress)
+                        .ThenByDescending(x => x.AssignedAt)
+                        .First();
+                    return new RouteLinkInfo(
+                        best.RouteId,
+                        best.RouteCode,
+                        best.RouteName,
+                        best.StopId,
+                        best.StopSeq,
+                        best.StopName);
+                });
+    }
+
+    private async Task<Dictionary<string, Guid>> LoadTruckEntityIdsAsync(
+        IEnumerable<string?> truckCodes,
+        CancellationToken ct)
+    {
+        var normalized = truckCodes
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c!.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (normalized.Count == 0)
+            return new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+
+        var trucks = await _db.Trucks
+            .AsNoTracking()
+            .Where(t => normalized.Contains(t.TruckCode))
+            .Select(t => new { t.TruckCode, t.Id })
+            .ToListAsync(ct);
+
+        return trucks.ToDictionary(t => t.TruckCode, t => t.Id, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private async Task<ConveyorVisionParcelResponse> MapToResponseAsync(Parcel parcel, CancellationToken ct)
+    {
+        var links = await LoadRouteLinksAsync([parcel.Id], ct);
+        var truckIds = await LoadTruckEntityIdsAsync([parcel.TruckId], ct);
+        links.TryGetValue(parcel.Id, out var routeLink);
+        Guid? truckEntityId = !string.IsNullOrWhiteSpace(parcel.TruckId) &&
+            truckIds.TryGetValue(parcel.TruckId.Trim(), out var tid)
+            ? tid
+            : null;
+        return MapToResponse(parcel, truckEntityId, routeLink);
+    }
+
+    private async Task<List<ConveyorVisionParcelResponse>> MapToResponsesAsync(
+        IReadOnlyCollection<Parcel> parcels,
+        CancellationToken ct)
+    {
+        var links = await LoadRouteLinksAsync(parcels.Select(p => p.Id).ToList(), ct);
+        var truckIds = await LoadTruckEntityIdsAsync(parcels.Select(p => p.TruckId), ct);
+
+        return parcels.Select(p =>
+        {
+            links.TryGetValue(p.Id, out var routeLink);
+            Guid? truckEntityId = !string.IsNullOrWhiteSpace(p.TruckId) &&
+                truckIds.TryGetValue(p.TruckId.Trim(), out var tid)
+                ? tid
+                : null;
+            return MapToResponse(p, truckEntityId, routeLink);
+        }).ToList();
+    }
+
+    private ConveyorVisionParcelResponse MapToResponse(
+        Parcel parcel,
+        Guid? truckEntityId = null,
+        RouteLinkInfo? routeLink = null)
     {
         var detection = DeserializeDetection(parcel.DetectionMetadataJson);
         var aiDetected = parcel.RegistrationMethod == RegistrationMethod.IMAGE
@@ -568,6 +775,14 @@ public class ParcelRegistrationService : IParcelRegistrationService
             VolumeCm3 = parcel.VolumeCm3,
             VolumeM3 = parcel.VolumeM3,
             Fragile = parcel.Fragile,
+            TruckId = truckEntityId,
+            DeliverySequence = parcel.DeliverySequence,
+            RouteId = routeLink?.RouteId,
+            RouteCode = routeLink?.RouteCode,
+            RouteName = routeLink?.RouteName,
+            RouteStopId = routeLink?.RouteStopId,
+            RouteStopSequence = routeLink?.RouteStopSequence,
+            RouteStopName = routeLink?.RouteStopName,
             Status = parcel.Status,
             RegistrationMethod = parcel.RegistrationMethod,
             MeasurementStatus = parcel.MeasurementStatus,
@@ -582,6 +797,229 @@ public class ParcelRegistrationService : IParcelRegistrationService
         };
     }
 
+    private async Task ApplyTruckAndRouteAsync(
+        Parcel parcel,
+        Guid? requestedTruckId,
+        Guid? requestedRouteId,
+        Guid? requestedRouteStopId,
+        bool syncRouteAssignment,
+        decimal newWeightKg,
+        bool isCreate,
+        CancellationToken ct)
+    {
+        if (requestedRouteId.HasValue ^ requestedRouteStopId.HasValue)
+        {
+            throw new InvalidOperationException("Both RouteId and RouteStopId must be provided together.");
+        }
+
+        Truck? requestedTruck = null;
+        if (requestedTruckId.HasValue)
+        {
+            requestedTruck = await _db.Trucks.FirstOrDefaultAsync(t => t.Id == requestedTruckId.Value, ct);
+            if (requestedTruck is null)
+                throw new InvalidOperationException($"Truck '{requestedTruckId.Value}' does not exist.");
+        }
+
+        CubeTwin.Api.Models.Route? route = null;
+        RouteStop? stop = null;
+        if (requestedRouteId.HasValue && requestedRouteStopId.HasValue)
+        {
+            route = await _db.Routes
+                .Include(r => r.Truck)
+                .FirstOrDefaultAsync(r => r.Id == requestedRouteId.Value, ct);
+            if (route is null)
+                throw new InvalidOperationException($"Route '{requestedRouteId.Value}' does not exist.");
+
+            stop = await _db.RouteStops
+                .FirstOrDefaultAsync(s => s.Id == requestedRouteStopId.Value && s.RouteId == route.Id, ct);
+            if (stop is null)
+                throw new InvalidOperationException($"Route stop '{requestedRouteStopId.Value}' does not exist on route '{route.RouteCode}'.");
+        }
+
+        var targetTruck = requestedTruck ?? route?.Truck;
+
+        if (_db.Database.IsRelational())
+        {
+            var lockCodes = new[] { parcel.TruckId?.Trim().ToUpperInvariant(), targetTruck?.TruckCode.Trim().ToUpperInvariant() }
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(c => c, StringComparer.Ordinal);
+
+            foreach (var lockCode in lockCodes)
+            {
+                await _db.Database.ExecuteSqlRawAsync(
+                    "SELECT 1 FROM trucks WHERE \"TruckCode\" = {0} FOR UPDATE",
+                    new object[] { lockCode! },
+                    ct);
+            }
+        }
+
+        var shouldSyncRoute = syncRouteAssignment || requestedRouteId.HasValue || requestedRouteStopId.HasValue;
+        var existingActiveAssignments = isCreate
+            ? []
+            : await _db.RouteStopParcels
+                .Include(sp => sp.RouteStop)
+                .ThenInclude(s => s.Route)
+                .Where(sp =>
+                    sp.ParcelId == parcel.Id &&
+                    (sp.RouteStop.Route.Status == RouteStatus.Planned ||
+                     sp.RouteStop.Route.Status == RouteStatus.InProgress) &&
+                    (sp.RouteStop.Status == RouteStopStatus.Pending ||
+                     sp.RouteStop.Status == RouteStopStatus.Arrived))
+                .ToListAsync(ct);
+
+        if (parcel.Status == ParcelStatus.Delivered && (shouldSyncRoute || targetTruck is not null))
+        {
+            throw new ParcelRegistrationConflictException(
+                "Parcel already delivered",
+                $"Parcel '{parcel.TrackingNumber}' is Delivered and cannot be assigned to a truck or route stop.");
+        }
+
+        if (route is not null && stop is not null)
+        {
+            if (route.Status is not (RouteStatus.Planned or RouteStatus.InProgress))
+            {
+                throw new ParcelRegistrationConflictException(
+                    "Route is closed",
+                    $"Cannot assign parcels to route '{route.RouteCode}' because its status is {route.Status}.");
+            }
+
+            if (stop.Status is RouteStopStatus.Completed or RouteStopStatus.Skipped)
+            {
+                throw new ParcelRegistrationConflictException(
+                    "Stop is closed",
+                    $"Cannot assign parcels to stop '{stop.StopName}' because its status is {stop.Status}.");
+            }
+
+            if (requestedTruck is not null &&
+                !string.Equals(requestedTruck.TruckCode, route.Truck.TruckCode, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ParcelRegistrationConflictException(
+                    "Route truck mismatch",
+                    $"Route '{route.RouteCode}' belongs to truck '{route.Truck.TruckCode}', which does not match '{requestedTruck.TruckCode}'.");
+            }
+        }
+
+        if (targetTruck is not null)
+        {
+            var truckChanged = !string.Equals(parcel.TruckId, targetTruck.TruckCode, StringComparison.OrdinalIgnoreCase);
+            if (truckChanged && targetTruck.Status == TruckStatus.Maintenance)
+            {
+                throw new ParcelRegistrationConflictException(
+                    "Truck in maintenance",
+                    $"Truck '{targetTruck.TruckCode}' is currently in Maintenance and cannot be assigned active parcels.");
+            }
+
+            await ValidateTruckWeightCapacityForCodeAsync(parcel.Id, targetTruck, newWeightKg, ct);
+        }
+
+        if (shouldSyncRoute && route is null)
+        {
+            // Explicit clear of route assignment (SyncRouteAssignment = true, RouteId = null)
+            if (existingActiveAssignments.Count > 0)
+            {
+                await EnsureNotLockedInConfirmedLoadPlanAsync(
+                    parcel,
+                    "cannot be unassigned from its route",
+                    ct);
+                _db.RouteStopParcels.RemoveRange(existingActiveAssignments);
+            }
+
+            var clearingTruck = !requestedTruckId.HasValue && !string.IsNullOrWhiteSpace(parcel.TruckId);
+            var changingTruck = requestedTruck is not null &&
+                !string.Equals(parcel.TruckId, requestedTruck.TruckCode, StringComparison.OrdinalIgnoreCase);
+            if (clearingTruck || changingTruck)
+            {
+                await EnsureNotLockedInConfirmedLoadPlanAsync(
+                    parcel,
+                    "cannot change its truck assignment",
+                    ct);
+                parcel.TruckId = requestedTruck?.TruckCode;
+            }
+            return;
+        }
+
+        if (route is not null && stop is not null)
+        {
+            if (existingActiveAssignments.Any(sp => sp.RouteStopId != stop.Id) ||
+                (!string.IsNullOrWhiteSpace(parcel.TruckId) &&
+                 !string.Equals(parcel.TruckId, route.Truck.TruckCode, StringComparison.OrdinalIgnoreCase)))
+            {
+                await EnsureNotLockedInConfirmedLoadPlanAsync(
+                    parcel,
+                    "cannot be reassigned to another stop or truck",
+                    ct);
+            }
+
+            parcel.TruckId = route.Truck.TruckCode;
+            parcel.Destination = stop.Destination;
+            parcel.DeliverySequence = stop.SequenceNumber;
+
+            if (!existingActiveAssignments.Any(sp => sp.RouteStopId == stop.Id))
+            {
+                var toRemove = existingActiveAssignments.Where(sp => sp.RouteStopId != stop.Id).ToList();
+                if (toRemove.Count > 0)
+                    _db.RouteStopParcels.RemoveRange(toRemove);
+
+                _db.RouteStopParcels.Add(new RouteStopParcel
+                {
+                    Id = Guid.NewGuid(),
+                    RouteStopId = stop.Id,
+                    ParcelId = parcel.Id,
+                    AssignedAt = DateTimeOffset.UtcNow
+                });
+                route.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+            return;
+        }
+
+        // Truck-only update without route
+        if (targetTruck is not null)
+        {
+            if (existingActiveAssignments.Count > 0 &&
+                !string.Equals(parcel.TruckId, targetTruck.TruckCode, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ParcelRegistrationConflictException(
+                    "Parcel is on an active route stop",
+                    $"Parcel '{parcel.TrackingNumber}' is assigned to an active route stop. Update or clear the route assignment together with the truck.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(parcel.TruckId) &&
+                !string.Equals(parcel.TruckId, targetTruck.TruckCode, StringComparison.OrdinalIgnoreCase))
+            {
+                await EnsureNotLockedInConfirmedLoadPlanAsync(
+                    parcel,
+                    "cannot change its truck assignment",
+                    ct);
+            }
+
+            parcel.TruckId = targetTruck.TruckCode;
+        }
+    }
+
+    private async Task EnsureNotLockedInConfirmedLoadPlanAsync(
+        Parcel parcel,
+        string actionDescription,
+        CancellationToken ct)
+    {
+        var confirmedPlanCode = await _db.LoadingPlanItems
+            .AsNoTracking()
+            .Where(i =>
+                i.IsPlaced &&
+                i.ParcelId == parcel.Id &&
+                (i.LoadingPlan!.Status == LoadingPlanStatus.Confirmed ||
+                 i.LoadingPlan.Status == LoadingPlanStatus.Dispatched))
+            .Select(i => i.LoadingPlan!.PlanCode)
+            .FirstOrDefaultAsync(ct);
+
+        if (confirmedPlanCode is not null)
+        {
+            throw new ParcelRegistrationConflictException(
+                "Parcel is locked in a confirmed loading plan",
+                $"Parcel '{parcel.TrackingNumber}' is placed in loading plan '{confirmedPlanCode}' and {actionDescription}.");
+        }
+    }
+
     private async Task ValidateTruckWeightCapacityAsync(Parcel parcel, decimal newWeightKg, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(parcel.TruckId) || parcel.Status == ParcelStatus.Delivered)
@@ -593,9 +1031,18 @@ public class ParcelRegistrationService : IParcelRegistrationService
         if (truck is null)
             return;
 
+        await ValidateTruckWeightCapacityForCodeAsync(parcel.Id, truck, newWeightKg, ct);
+    }
+
+    private async Task ValidateTruckWeightCapacityForCodeAsync(
+        Guid parcelId,
+        Truck truck,
+        decimal newWeightKg,
+        CancellationToken ct)
+    {
         var otherActiveWeight = await _db.Parcels
             .AsNoTracking()
-            .Where(p => p.TruckId == truck.TruckCode && p.Id != parcel.Id && p.Status != ParcelStatus.Delivered)
+            .Where(p => p.TruckId == truck.TruckCode && p.Id != parcelId && p.Status != ParcelStatus.Delivered)
             .SumAsync(p => p.Weight, ct);
 
         if (otherActiveWeight + newWeightKg > truck.MaxWeightCapacity)

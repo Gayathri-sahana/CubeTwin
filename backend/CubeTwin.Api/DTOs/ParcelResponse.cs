@@ -18,6 +18,12 @@ public class ParcelResponse
     public bool Fragile { get; set; }
     public ParcelStatus Status { get; set; }
     public string? TruckId { get; set; }
+    public Guid? RouteId { get; set; }
+    public string? RouteCode { get; set; }
+    public string? RouteName { get; set; }
+    public Guid? RouteStopId { get; set; }
+    public int? RouteStopSequence { get; set; }
+    public string? RouteStopName { get; set; }
 
     public static ParcelResponse FromParcel(Parcel p) => EntityMapper.ToResponse(p);
 }

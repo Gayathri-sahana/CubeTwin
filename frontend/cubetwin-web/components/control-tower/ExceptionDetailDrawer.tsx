@@ -16,7 +16,11 @@ import type {
   ControlTowerException,
   ControlTowerExplainExceptionResponse,
 } from "@/lib/types/control-tower";
-import { SeverityBadge } from "./SeverityBadge";
+import {
+  formatEntityTypeLabel,
+  parseCorrelatedAlertTags,
+} from "@/lib/utils/control-tower-filters";
+import { EntityTypeBadge, SeverityBadge } from "./SeverityBadge";
 
 function formatUtc(iso: string): string {
   const date = new Date(iso);
@@ -42,6 +46,7 @@ export default function ExceptionDetailDrawer({
 
   const activeExplanation =
     explainedId === exception.id ? aiExplanation : null;
+  const correlatedAlerts = parseCorrelatedAlertTags(exception.rootCause);
 
   async function handleExplain() {
     if (!exception || explaining) return;
@@ -79,6 +84,7 @@ export default function ExceptionDetailDrawer({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity={exception.severity} />
+              <EntityTypeBadge entityType={exception.entityType} />
               <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
                 {exception.ruleCode}
               </span>
@@ -87,7 +93,7 @@ export default function ExceptionDetailDrawer({
               {exception.entityDisplayName}
             </h2>
             <p className="text-xs text-slate-500">
-              {exception.entityType} · {exception.category}
+              {formatEntityTypeLabel(exception.entityType)} · {exception.category}
             </p>
           </div>
           <button
@@ -124,6 +130,54 @@ export default function ExceptionDetailDrawer({
               {exception.rootCause}
             </p>
           </div>
+
+          {correlatedAlerts.length > 0 && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-rose-900">
+                  {exception.entityType === "Alert"
+                    ? "Alert Details"
+                    : `Correlated Active Alerts (${correlatedAlerts.length})`}
+                </h3>
+                <Link
+                  href={
+                    exception.entityType === "Alert"
+                      ? `/alerts/${exception.entityId}`
+                      : "/alerts"
+                  }
+                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 hover:underline"
+                >
+                  Open Alerts
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+              <div className="mt-2 space-y-2">
+                {correlatedAlerts.map((alert) => (
+                  <div
+                    key={alert.alertCode}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {alert.alertCode}
+                      </span>
+                      <span className="ml-2 text-slate-600">
+                        {alert.categoryAndType}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded bg-rose-100 px-1.5 py-0.5 font-medium text-rose-800">
+                        {alert.severity}
+                      </span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+                        {alert.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-900">
