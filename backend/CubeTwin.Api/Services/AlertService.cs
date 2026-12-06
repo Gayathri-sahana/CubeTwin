@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
@@ -263,23 +264,25 @@ public class AlertService : IAlertService
         };
 
         var ownsTransaction = _db.Database.CurrentTransaction is null;
-        await using var transaction = ownsTransaction
-            ? await _db.Database.BeginTransactionAsync(ct)
-            : null;
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         _db.Alerts.Add(alert);
 
+        var addedRecipients = new List<AlertRoleRecipient>(recipients.Count);
+        var addedNotifications = new List<AlertNotification>(recipients.Count);
         foreach (var role in recipients)
         {
-            _db.AlertRoleRecipients.Add(new AlertRoleRecipient
+            var recipient = new AlertRoleRecipient
             {
                 Id = Guid.NewGuid(),
                 AlertId = alertId,
                 Role = role,
                 AssignedAt = now
-            });
+            };
+            addedRecipients.Add(recipient);
+            _db.AlertRoleRecipients.Add(recipient);
 
-            _db.AlertNotifications.Add(new AlertNotification
+            var notification = new AlertNotification
             {
                 Id = Guid.NewGuid(),
                 AlertId = alertId,
@@ -288,10 +291,12 @@ public class AlertService : IAlertService
                 Message = alert.Message,
                 IsRead = false,
                 CreatedAt = now
-            });
+            };
+            addedNotifications.Add(notification);
+            _db.AlertNotifications.Add(notification);
         }
 
-        _db.AlertActivityHistory.Add(new AlertActivityHistory
+        var createdHistory = new AlertActivityHistory
         {
             Id = Guid.NewGuid(),
             AlertId = alertId,
@@ -303,22 +308,44 @@ public class AlertService : IAlertService
             ActorDisplayName = TrimOrNull(request.ActorDisplayName),
             Notes = $"Alert created ({alert.AlertType}).",
             CreatedAt = now
-        });
+        };
+        _db.AlertActivityHistory.Add(createdHistory);
+
+        var currentTx = _db.Database.CurrentTransaction;
+        var useSavepoint = !ownsTransaction
+            && dedupeKey is not null
+            && currentTx is not null
+            && currentTx.SupportsSavepoints;
+        var savepointName = useSavepoint ? $"alert_dedupe_{alertId:N}" : null;
+
+        if (useSavepoint && currentTx is not null)
+            await currentTx.CreateSavepointAsync(savepointName!, ct);
 
         try
         {
             await _db.SaveChangesAsync(ct);
+
+            if (useSavepoint && currentTx is not null)
+                await currentTx.ReleaseSavepointAsync(savepointName!, ct);
+
             if (transaction is not null)
                 await transaction.CommitAsync(ct);
         }
-        catch (DbUpdateException ex) when (
-            ownsTransaction &&
-            dedupeKey is not null &&
-            ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        catch (DbUpdateException ex) when (dedupeKey is not null && IsActiveDedupeUniqueViolation(ex))
         {
-            if (transaction is not null)
-                await transaction.RollbackAsync(ct);
-            _db.ChangeTracker.Clear();
+            if (ownsTransaction)
+            {
+                if (transaction is not null)
+                    await transaction.RollbackAsync(ct);
+                _db.ChangeTracker.Clear();
+            }
+            else
+            {
+                if (useSavepoint && currentTx is not null)
+                    await currentTx.RollbackToSavepointAsync(savepointName!, ct);
+
+                DetachCreatedAlertEntries(alert, addedRecipients, addedNotifications, createdHistory);
+            }
 
             var racedId = await FindActiveAlertIdByDedupeKeyAsync(dedupeKey, ct);
             if (racedId.HasValue)
@@ -568,7 +595,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.Acknowledged;
         alert.AcknowledgedAt = now;
@@ -591,7 +618,8 @@ public class AlertService : IAlertService
         });
 
         await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
     }
@@ -644,7 +672,7 @@ public class AlertService : IAlertService
             ? AlertStatus.InProgress
             : AlertStatus.Assigned;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = toStatus;
         alert.AssignedToRole = targetRole;
@@ -692,7 +720,8 @@ public class AlertService : IAlertService
         });
 
         await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
     }
@@ -715,7 +744,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.InProgress;
         alert.StartedAt ??= now;
@@ -736,7 +765,8 @@ public class AlertService : IAlertService
         });
 
         await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
     }
@@ -764,7 +794,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.Resolved;
         alert.ResolvedAt = now;
@@ -788,7 +818,8 @@ public class AlertService : IAlertService
         });
 
         await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
     }
@@ -816,7 +847,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.Dismissed;
         alert.DismissedAt = now;
@@ -840,7 +871,8 @@ public class AlertService : IAlertService
         });
 
         await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
     }
@@ -868,7 +900,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var targetRole = request.EscalateToRole ?? UserRole.OperationsSupervisor;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.EscalationLevel++;
         alert.LastEscalatedAt = now;
@@ -912,7 +944,8 @@ public class AlertService : IAlertService
         });
 
         await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
     }
@@ -1200,8 +1233,43 @@ public class AlertService : IAlertService
                         TargetUserId = h.TargetUserId,
                         Notes = h.Notes,
                         CreatedAt = h.CreatedAt
-                    })
-                    .ToList()
-            })
-            .FirstOrDefaultAsync(ct);
+                })
+                .ToList()
+        })
+        .FirstOrDefaultAsync(ct);
+
+    private async Task<IDbContextTransaction?> BeginOwnedTransactionIfRelationalAsync(CancellationToken ct)
+    {
+        if (!_db.Database.IsRelational() || _db.Database.CurrentTransaction is not null)
+            return null;
+
+        return await _db.Database.BeginTransactionAsync(ct);
+    }
+
+    private static bool IsActiveDedupeUniqueViolation(DbUpdateException ex)
+    {
+        if (ex.InnerException is not PostgresException pgEx)
+            return false;
+
+        if (pgEx.SqlState != PostgresErrorCodes.UniqueViolation)
+            return false;
+
+        return string.IsNullOrEmpty(pgEx.ConstraintName)
+            || string.Equals(pgEx.ConstraintName, "IX_alerts_DedupeKey_Active", StringComparison.Ordinal);
+    }
+
+    private void DetachCreatedAlertEntries(
+        Alert alert,
+        IEnumerable<AlertRoleRecipient> recipients,
+        IEnumerable<AlertNotification> notifications,
+        AlertActivityHistory history)
+    {
+        // Detach dependents before principal so EF Core does not throw on required Restrict relationships.
+        _db.Entry(history).State = EntityState.Detached;
+        foreach (var notification in notifications)
+            _db.Entry(notification).State = EntityState.Detached;
+        foreach (var recipient in recipients)
+            _db.Entry(recipient).State = EntityState.Detached;
+        _db.Entry(alert).State = EntityState.Detached;
+    }
 }
