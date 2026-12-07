@@ -14,28 +14,9 @@ import {
   Wrench,
   CircleCheck,
   Route,
-  Users,
-  Link2,
   type LucideIcon,
 } from "lucide-react";
 import { createTruck, deleteTruck, getTrucks, updateTruck } from "@/lib/api/trucks";
-import {
-  activateDriver,
-  assignDriverToTruck,
-  createDriver,
-  deactivateDriver,
-  getAssignmentHistory,
-  getDrivers,
-  releaseDriverAssignment,
-  setTruckAssignedDriver,
-  updateDriver,
-} from "@/lib/api/drivers";
-import type {
-  CreateDriverInput,
-  DriverAssignmentHistoryItem,
-  DriverSummary,
-  UpdateDriverInput,
-} from "@/lib/types/driver";
 import {
   truckStatuses,
   truckStatusLabels,
@@ -48,29 +29,15 @@ import TruckCapacityBar from "@/components/trucks/TruckCapacityBar";
 import TruckDetails from "@/components/trucks/TruckDetails";
 import TruckForm from "@/components/trucks/TruckForm";
 import TruckStatusBadge from "@/components/trucks/TruckStatusBadge";
-import DriverFormModal from "@/components/trucks/DriverFormModal";
-import DriverDetailModal from "@/components/trucks/DriverDetailModal";
-import {
-  AssignmentsTabPanel,
-  DriversTabPanel,
-} from "@/components/trucks/DriversAndAssignmentsPanels";
 
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
 export default function TrucksPage() {
-  const [activeTab, setActiveTab] = useState<"trucks" | "drivers" | "assignments">("trucks");
-
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [drivers, setDrivers] = useState<DriverSummary[]>([]);
-  const [driversLoading, setDriversLoading] = useState(true);
-  const [driversError, setDriversError] = useState("");
-  const [assignmentHistory, setAssignmentHistory] = useState<DriverAssignmentHistoryItem[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(true);
-
   const [successMessage, setSuccessMessage] = useState("");
   const successTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -84,11 +51,7 @@ export default function TrucksPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
-  const [driverFormOpen, setDriverFormOpen] = useState(false);
-  const [editingDriver, setEditingDriver] = useState<DriverSummary | null>(null);
-  const [viewingDriverId, setViewingDriverId] = useState<string | null>(null);
-
-  // Fetches trucks, drivers, and assignment history from the backend API.
+  // Fetches trucks from the backend API.
   async function loadTrucks() {
     try {
       setTrucks(await getTrucks());
@@ -98,31 +61,6 @@ export default function TrucksPage() {
     } finally {
       setLoading(false);
     }
-  }
-
-  async function loadDrivers() {
-    try {
-      setDrivers(await getDrivers());
-      setDriversError("");
-    } catch (error) {
-      setDriversError(errorText(error, "Could not load drivers."));
-    } finally {
-      setDriversLoading(false);
-    }
-  }
-
-  async function loadAssignmentHistory() {
-    try {
-      setAssignmentHistory(await getAssignmentHistory());
-    } catch {
-      // Non-fatal; history panel shows empty or stale state if unreachable
-    } finally {
-      setHistoryLoading(false);
-    }
-  }
-
-  async function refreshAllFleetData() {
-    await Promise.all([loadTrucks(), loadDrivers(), loadAssignmentHistory()]);
   }
 
   // Load fleet data when the page opens.
@@ -137,26 +75,6 @@ export default function TrucksPage() {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
-      });
-
-    getDrivers()
-      .then((data) => {
-        if (!cancelled) setDrivers(data);
-      })
-      .catch((error) => {
-        if (!cancelled) setDriversError(errorText(error, "Could not load drivers."));
-      })
-      .finally(() => {
-        if (!cancelled) setDriversLoading(false);
-      });
-
-    getAssignmentHistory()
-      .then((data) => {
-        if (!cancelled) setAssignmentHistory(data);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setHistoryLoading(false);
       });
 
     return () => {
@@ -207,62 +125,17 @@ export default function TrucksPage() {
   }
 
   // Called by the form. If this throws, the form stays open and shows the error.
-  async function saveTruck(input: TruckInput, assignedDriverId: string | null) {
+  // Driver assignments are managed on /drivers and are never touched here.
+  async function saveTruck(input: TruckInput) {
     if (editingTruck) {
       await updateTruck(editingTruck.id, input);
-      const previousDriverId = editingTruck.assignedDriverId ?? null;
-      if (assignedDriverId !== previousDriverId) {
-        await setTruckAssignedDriver(editingTruck.id, assignedDriverId);
-      }
       showSuccess(`Truck ${input.truckCode.toUpperCase()} updated.`);
     } else {
-      const created = await createTruck(input);
-      if (assignedDriverId) {
-        await setTruckAssignedDriver(created.id, assignedDriverId);
-      }
+      await createTruck(input);
       showSuccess(`Truck ${input.truckCode.toUpperCase()} added.`);
     }
     closeForm();
-    await refreshAllFleetData();
-  }
-
-  async function handleCreateDriver(input: CreateDriverInput) {
-    const created = await createDriver(input);
-    setDriverFormOpen(false);
-    setEditingDriver(null);
-    showSuccess(`Driver ${created.fullName} (${created.driverCode}) registered.`);
-    await refreshAllFleetData();
-  }
-
-  async function handleUpdateDriver(id: string, input: UpdateDriverInput) {
-    const updated = await updateDriver(id, input);
-    setDriverFormOpen(false);
-    setEditingDriver(null);
-    showSuccess(`Driver ${updated.fullName} (${updated.driverCode}) updated.`);
-    await refreshAllFleetData();
-  }
-
-  async function handleToggleDriverActive(driver: DriverSummary) {
-    if (driver.isActive) {
-      await deactivateDriver(driver.id);
-      showSuccess(`Driver ${driver.driverCode} deactivated.`);
-    } else {
-      await activateDriver(driver.id);
-      showSuccess(`Driver ${driver.driverCode} activated.`);
-    }
-    await refreshAllFleetData();
-  }
-
-  async function handleAssignDriver(driverId: string, truckId: string) {
-    const created = await assignDriverToTruck(driverId, truckId);
-    showSuccess(`Assigned ${created.driverName} to ${created.truckCode}.`);
-    await refreshAllFleetData();
-  }
-
-  async function handleReleaseAssignment(assignmentId: string) {
-    const released = await releaseDriverAssignment(assignmentId);
-    showSuccess(`Released ${released.driverName} from ${released.truckCode}.`);
-    await refreshAllFleetData();
+    await loadTrucks();
   }
 
   function askDelete(truck: Truck) {
@@ -306,70 +179,18 @@ export default function TrucksPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Truck Management</h1>
           <p className="mt-1 text-sm text-slate-500">
-            View and manage fleet trucks, registered drivers, and 1-to-1 assignments.
+            Register and manage fleet trucks, specifications, capacity and availability.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setEditingDriver(null);
-              setDriverFormOpen(true);
-            }}
-            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Plus className="h-4 w-4" />
-            Register Driver
-          </button>
-          <button
-            type="button"
-            onClick={openAddForm}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            <Plus className="h-4 w-4" />
-            Add Truck
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={openAddForm}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          <Plus className="h-4 w-4" />
+          Add Truck
+        </button>
       </section>
-
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
-        <button
-          type="button"
-          onClick={() => setActiveTab("trucks")}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
-            activeTab === "trucks"
-              ? "bg-blue-600 text-white"
-              : "bg-white text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <TruckIcon className="h-4 w-4" />
-          Trucks ({trucks.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("drivers")}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
-            activeTab === "drivers"
-              ? "bg-blue-600 text-white"
-              : "bg-white text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <Users className="h-4 w-4" />
-          Drivers ({drivers.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("assignments")}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
-            activeTab === "assignments"
-              ? "bg-blue-600 text-white"
-              : "bg-white text-slate-700 hover:bg-slate-100"
-          }`}
-        >
-          <Link2 className="h-4 w-4" />
-          Assignments ({assignmentHistory.filter((a) => a.isActive).length} active)
-        </button>
-      </div>
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {summaryCards.map(({ title, value, icon: Icon }) => (
@@ -394,37 +215,6 @@ export default function TrucksPage() {
         </div>
       )}
 
-      {activeTab === "drivers" ? (
-        <DriversTabPanel
-          drivers={drivers}
-          loading={driversLoading}
-          error={driversError}
-          onRetry={() => {
-            setDriversLoading(true);
-            loadDrivers();
-          }}
-          onOpenRegister={() => {
-            setEditingDriver(null);
-            setDriverFormOpen(true);
-          }}
-          onOpenEdit={(d) => {
-            setEditingDriver(d);
-            setDriverFormOpen(true);
-          }}
-          onOpenProfile={(driverId) => setViewingDriverId(driverId)}
-          onToggleActive={handleToggleDriverActive}
-          onReleaseAssignment={handleReleaseAssignment}
-        />
-      ) : activeTab === "assignments" ? (
-        <AssignmentsTabPanel
-          trucks={trucks}
-          drivers={drivers}
-          history={assignmentHistory}
-          loading={historyLoading}
-          onAssign={handleAssignDriver}
-          onRelease={handleReleaseAssignment}
-        />
-      ) : (
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center">
           <div className="relative flex-1">
@@ -596,38 +386,14 @@ export default function TrucksPage() {
           </div>
         )}
       </section>
-      )}
 
       {formOpen && (
         <TruckForm
           // key resets the form's state each time it opens for a different truck
           key={editingTruck?.id ?? "new"}
           truck={editingTruck}
-          drivers={drivers}
           onSave={saveTruck}
           onCancel={closeForm}
-        />
-      )}
-
-      {driverFormOpen && (
-        <DriverFormModal
-          key={editingDriver?.id ?? "new-driver"}
-          driver={editingDriver}
-          onCreate={handleCreateDriver}
-          onUpdate={handleUpdateDriver}
-          onCancel={() => {
-            setDriverFormOpen(false);
-            setEditingDriver(null);
-          }}
-        />
-      )}
-
-      {viewingDriverId && (
-        <DriverDetailModal
-          key={viewingDriverId}
-          driverId={viewingDriverId}
-          onClose={() => setViewingDriverId(null)}
-          onReleaseAssignment={handleReleaseAssignment}
         />
       )}
 

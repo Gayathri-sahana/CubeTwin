@@ -2,8 +2,6 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { DriverSummary } from "@/lib/types/driver";
-import { getSelectableDriversForTruck } from "@/lib/utils/driver-management";
 import {
   truckStatuses,
   truckStatusLabels,
@@ -14,9 +12,8 @@ import {
 
 type TruckFormProps = {
   truck: Truck | null; // null = adding a new truck
-  drivers?: DriverSummary[];
   // Sends the truck to the API. Throws an Error with a readable message on failure.
-  onSave: (truck: TruckInput, assignedDriverId: string | null) => Promise<void>;
+  onSave: (truck: TruckInput) => Promise<void>;
   onCancel: () => void;
 };
 
@@ -45,9 +42,7 @@ function Field({
   );
 }
 
-export default function TruckForm({ truck, drivers = [], onSave, onCancel }: TruckFormProps) {
-  const [selectedDriverId, setSelectedDriverId] = useState(truck?.assignedDriverId ?? "");
-  const selectableDrivers = getSelectableDriversForTruck(drivers, truck?.id);
+export default function TruckForm({ truck, onSave, onCancel }: TruckFormProps) {
   // Numbers are kept as strings while typing, then validated on save.
   const [truckCode, setTruckCode] = useState(truck?.truckCode ?? "");
   const [registrationNumber, setRegistrationNumber] = useState(truck?.registrationNumber ?? "");
@@ -93,19 +88,16 @@ export default function TruckForm({ truck, drivers = [], onSave, onCancel }: Tru
 
     setSaving(true);
     try {
-      await onSave(
-        {
-          truckCode: truckCode.trim(),
-          registrationNumber: registrationNumber.trim(),
-          truckType: truckType.trim(),
-          lengthM: Number(length),
-          widthM: Number(width),
-          heightM: Number(height),
-          maxWeightCapacityKg: Number(capacity),
-          status,
-        },
-        selectedDriverId ? selectedDriverId : null
-      );
+      await onSave({
+        truckCode: truckCode.trim(),
+        registrationNumber: registrationNumber.trim(),
+        truckType: truckType.trim(),
+        lengthM: Number(length),
+        widthM: Number(width),
+        heightM: Number(height),
+        maxWeightCapacityKg: Number(capacity),
+        status,
+      });
     } catch (error) {
       // Keep the form open so the user's input is not lost.
       setServerError(error instanceof Error ? error.message : "Could not save the truck.");
@@ -175,29 +167,6 @@ export default function TruckForm({ truck, drivers = [], onSave, onCancel }: Tru
           <div className="sm:col-span-2">
             <Field label="Maximum weight capacity (kg)" error={errors.capacity}>
               <input className={inputClass} type="number" min="0" step="any" value={capacity} onChange={(e) => setCapacity(e.target.value)} />
-            </Field>
-          </div>
-          <div className="sm:col-span-2">
-            <Field label="Assigned driver (1-to-1)">
-              <select
-                className={inputClass}
-                value={selectedDriverId}
-                onChange={(e) => setSelectedDriverId(e.target.value)}
-                aria-label="Assigned driver"
-              >
-                <option value="">Unassigned</option>
-                {selectableDrivers.map((d) => {
-                  const isCurrent = truck?.assignedDriverId === d.id;
-                  return (
-                    <option key={d.id} value={d.id}>
-                      {d.fullName} ({d.driverCode}){isCurrent ? " — Currently Assigned" : ""}
-                    </option>
-                  );
-                })}
-              </select>
-              <span className="mt-1 block text-xs text-slate-500">
-                Only active, unassigned drivers with valid licences are shown{truck?.assignedDriverName ? ` (plus current driver ${truck.assignedDriverName})` : ""}.
-              </span>
             </Field>
           </div>
         </div>

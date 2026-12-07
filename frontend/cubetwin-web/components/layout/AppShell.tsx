@@ -20,6 +20,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
           subtitle: "Supabase Fleet Records",
           mode: "live-db" as const,
         }
+      : pathname === "/drivers" || pathname.startsWith("/drivers/")
+        ? {
+            title: "Driver Management",
+            subtitle: "Driver Profiles, Licences & Truck Assignments",
+            mode: "live-db" as const,
+          }
       : pathname.startsWith("/conveyor-vision")
         ? {
             title: "Conveyor Vision",

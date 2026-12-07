@@ -14,6 +14,7 @@ import {
   Package,
   Route,
   Truck,
+  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -28,6 +29,7 @@ const navItems: NavItem[] = [
   { label: "Overview Dashboard", icon: LayoutDashboard, href: "/" },
   { label: "Parcel Management", icon: Package, href: "/parcels" },
   { label: "Truck Management", icon: Truck, href: "/trucks" },
+  { label: "Driver Management", icon: Users, href: "/drivers" },
   { label: "Conveyor Vision", icon: Camera, href: "/conveyor-vision" },
   { label: "3D Load Planner", icon: Boxes, href: "/load-planner" },
   { label: "Fleet & Routes", icon: Route, href: "/routes" },
