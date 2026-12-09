@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace CubeTwin.Api.Services.Auth;
@@ -133,11 +134,47 @@ public static class DataProtectionConfiguration
             }
 
             var certPassword = configuration[CertificatePasswordConfigKey];
-            var certificate = X509CertificateLoader.LoadPkcs12FromFile(certPath, certPassword);
+            var certificate = LoadProductionCertificate(certPath, certPassword);
             dp.ProtectKeysWithCertificate(certificate);
         }
 
         return dp;
+    }
+
+    /// <summary>
+    /// Loads a PKCS#12 (.pfx) certificate from disk. Supports both raw binary PKCS#12 files
+    /// and Base64-encoded PKCS#12 text (such as Azure Key Vault secrets mounted via
+    /// Azure Container Apps Secret volumes). Never logs certificate bytes or passwords.
+    /// </summary>
+    public static X509Certificate2 LoadProductionCertificate(string certPath, string? certPassword)
+    {
+        var rawBytes = File.ReadAllBytes(certPath);
+        if (rawBytes.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"Data Protection certificate file at '{CertificatePathConfigKey}' is empty.");
+        }
+
+        // Binary PKCS#12 (DER) always begins with ASN.1 SEQUENCE tag 0x30.
+        if (rawBytes[0] == 0x30)
+        {
+            return X509CertificateLoader.LoadPkcs12(rawBytes, certPassword);
+        }
+
+        byte[] decodedBytes;
+        try
+        {
+            var base64Text = Encoding.UTF8.GetString(rawBytes).TrimStart('\uFEFF').Trim();
+            decodedBytes = Convert.FromBase64String(base64Text);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException(
+                $"Data Protection certificate file at '{CertificatePathConfigKey}' is neither valid binary PKCS#12 nor valid Base64-encoded PKCS#12.",
+                ex);
+        }
+
+        return X509CertificateLoader.LoadPkcs12(decodedBytes, certPassword);
     }
 
     private static void EnsureSecureKeyDirectory(string path)

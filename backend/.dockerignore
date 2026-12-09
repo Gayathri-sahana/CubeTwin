@@ -1,0 +1,11 @@
+**/bin
+**/obj
+**/App_Data
+**/.vs
+*.user
+*.suo
+CubeTwin.Api.Tests
+.git
+.gitignore
+Dockerfile
+.dockerignore

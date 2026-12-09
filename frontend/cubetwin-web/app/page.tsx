@@ -274,9 +274,12 @@ export default function Home() {
             <h2 className="text-base font-semibold text-slate-900">
               Parcel Processing Trends
             </h2>
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
-              Demo Data
-            </span>
+            <Link
+              href="/reports"
+              className="text-xs font-medium text-blue-600 hover:underline"
+            >
+              View full analytics
+            </Link>
           </div>
           <ParcelTrendsChart />
         </div>
@@ -285,9 +288,12 @@ export default function Home() {
             <h2 className="text-base font-semibold text-slate-900">
               Recent Hub Activities &amp; Alerts
             </h2>
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
-              Demo Data
-            </span>
+            <Link
+              href="/alerts"
+              className="text-xs font-medium text-blue-600 hover:underline"
+            >
+              View all alerts
+            </Link>
           </div>
           <RecentActivityList />
         </div>

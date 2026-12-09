@@ -8,15 +8,15 @@ namespace CubeTwin.Api.Services;
 /// </summary>
 public class LocalImageStorageService : IImageStorageService
 {
-    private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".jpg", ".jpeg", ".png", ".webp"
-    };
-
     private readonly string _baseDirectory;
+    private readonly ILogger<LocalImageStorageService>? _logger;
 
-    public LocalImageStorageService(IOptions<ConveyorVisionOptions> options, IWebHostEnvironment env)
+    public LocalImageStorageService(
+        IOptions<ConveyorVisionOptions> options,
+        IWebHostEnvironment env,
+        ILogger<LocalImageStorageService>? logger = null)
     {
+        _logger = logger;
         var configured = options.Value.StoragePath;
         _baseDirectory = Path.IsPathRooted(configured)
             ? configured
@@ -30,14 +30,7 @@ public class LocalImageStorageService : IImageStorageService
         string originalFileName,
         CancellationToken cancellationToken = default)
     {
-        var ext = Path.GetExtension(originalFileName);
-        if (string.IsNullOrWhiteSpace(ext) || !AllowedExtensions.Contains(ext))
-        {
-            throw new InvalidOperationException(
-                "Unsupported image format. Allowed formats: .jpg, .jpeg, .png, .webp.");
-        }
-
-        var safeFileName = $"{Guid.NewGuid():N}{ext.ToLowerInvariant()}";
+        var safeFileName = ParcelImageStorageHelper.CreateUniqueImageReference(originalFileName);
         var fullPath = ResolveSafePath(safeFileName);
 
         await using var fileStream = new FileStream(
@@ -54,6 +47,7 @@ public class LocalImageStorageService : IImageStorageService
 
     public Task<Stream?> OpenReadAsync(string imageReference, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(imageReference))
             return Task.FromResult<Stream?>(null);
 
@@ -61,7 +55,7 @@ public class LocalImageStorageService : IImageStorageService
         if (!File.Exists(fullPath))
             return Task.FromResult<Stream?>(null);
 
-        Stream stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Stream stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
         return Task.FromResult<Stream?>(stream);
     }
 
@@ -72,33 +66,59 @@ public class LocalImageStorageService : IImageStorageService
         return File.Exists(fullPath);
     }
 
+    public Task<bool> ExistsAsync(string imageReference, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(Exists(imageReference));
+    }
+
     public Task DeleteAsync(string imageReference, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(imageReference)) return Task.CompletedTask;
 
-        var fullPath = ResolveSafePath(imageReference);
-        if (File.Exists(fullPath))
-            File.Delete(fullPath);
+        try
+        {
+            var fullPath = ResolveSafePath(imageReference);
+            if (File.Exists(fullPath))
+                File.Delete(fullPath);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to delete local parcel image {ImageReference}", imageReference);
+        }
 
         return Task.CompletedTask;
     }
 
-    public string GetContentType(string imageReference)
+    public Task<ParcelImageMetadata> GetMetadataAsync(string imageReference, CancellationToken cancellationToken = default)
     {
-        return Path.GetExtension(imageReference).ToLowerInvariant() switch
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(imageReference))
         {
-            ".png" => "image/png",
-            ".webp" => "image/webp",
-            _ => "image/jpeg"
-        };
+            return Task.FromResult(new ParcelImageMetadata(string.Empty, "application/octet-stream", null, false));
+        }
+
+        var fullPath = ResolveSafePath(imageReference);
+        if (!File.Exists(fullPath))
+        {
+            return Task.FromResult(new ParcelImageMetadata(imageReference, GetContentType(imageReference), null, false));
+        }
+
+        var info = new FileInfo(fullPath);
+        return Task.FromResult(new ParcelImageMetadata(
+            imageReference,
+            GetContentType(imageReference),
+            info.Length,
+            true));
     }
+
+    public string GetContentType(string imageReference) =>
+        ParcelImageStorageHelper.ResolveContentType(imageReference);
 
     private string ResolveSafePath(string fileName)
     {
-        var cleanName = Path.GetFileName(fileName);
-        if (string.IsNullOrWhiteSpace(cleanName) || cleanName != fileName)
-            throw new InvalidOperationException("Invalid image reference.");
-
+        var cleanName = ParcelImageStorageHelper.SanitizeImageReference(fileName);
         var fullPath = Path.GetFullPath(Path.Combine(_baseDirectory, cleanName));
         var normalizedBase = Path.GetFullPath(_baseDirectory);
         if (!fullPath.StartsWith(normalizedBase, StringComparison.OrdinalIgnoreCase))

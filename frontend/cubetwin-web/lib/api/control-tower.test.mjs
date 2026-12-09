@@ -45,9 +45,17 @@ test("control tower Phase 6C API helpers handle success, empty, and error states
     assert.deepEqual(recs.urgentRecommendations, []);
     assert.deepEqual(recs.optimizationSuggestions, []);
 
-    // 2. Success state for explainControlTowerException (URL-encodes colons)
+    // 2. Success state for explainControlTowerException (URL-encodes colons + CSRF pre-fetch)
     globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith("/api/auth/csrf")) {
+        assert.equal(init?.method, "GET");
+        return new Response(
+          JSON.stringify({ token: "test-csrf-token" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       assert.equal(init?.method, "POST");
+      assert.equal(new Headers(init?.headers).get("X-CSRF-TOKEN"), "test-csrf-token");
       assert.ok(String(url).includes("PARCEL_EXCEPTION%3AParcel%3A123"));
       return new Response(
         JSON.stringify({
@@ -75,11 +83,18 @@ test("control tower Phase 6C API helpers handle success, empty, and error states
     assert.equal(explained.urgency, "Critical");
 
     // 3. Error state for askControlTowerAi
-    globalThis.fetch = async () =>
-      new Response(
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/api/auth/csrf")) {
+        return new Response(
+          JSON.stringify({ token: "test-csrf-token" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
         JSON.stringify({ title: "Server error", detail: "Backend unavailable." }),
         { status: 500, headers: { "Content-Type": "application/json" } },
       );
+    };
 
     await assert.rejects(
       () => askControlTowerAi({ question: "Status?" }),

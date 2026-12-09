@@ -56,7 +56,6 @@ export default function ParcelDetails({
             </div>
           ))}
         </dl>
-        <p className="mt-4 text-xs text-slate-500">Simulated sample data.</p>
       </aside>
     </div>
   );

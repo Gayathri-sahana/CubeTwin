@@ -8,9 +8,34 @@ public class ConveyorVisionOptions
     public const string SectionName = "ConveyorVision";
 
     /// <summary>
-    /// Directory where uploaded parcel images are stored (relative to ContentRootPath or absolute).
+    /// Image storage provider: "Local" (default for local development) or "AzureBlob".
+    /// </summary>
+    public string StorageProvider { get; set; } = "Local";
+
+    /// <summary>
+    /// Directory where uploaded parcel images are stored when StorageProvider=Local (relative to ContentRootPath or absolute).
     /// </summary>
     public string StoragePath { get; set; } = "App_Data/conveyor-vision-images";
+
+    /// <summary>
+    /// Azure Blob Storage service URI (e.g. https://&lt;account&gt;.blob.core.windows.net) used with Managed Identity in production.
+    /// </summary>
+    public string? AzureBlobServiceUri { get; set; }
+
+    /// <summary>
+    /// Private Azure Blob container name for parcel images.
+    /// </summary>
+    public string AzureBlobContainerName { get; set; } = "parcel-images";
+
+    /// <summary>
+    /// Optional Azure Storage connection string for local Azurite/development testing only. Never hardcode production secrets.
+    /// </summary>
+    public string? AzureBlobConnectionString { get; set; }
+
+    /// <summary>
+    /// Optional User-Assigned Managed Identity Client ID for Azure Container Apps.
+    /// </summary>
+    public string? AzureManagedIdentityClientId { get; set; }
 
     /// <summary>
     /// Maximum allowed upload size in bytes (default: 10 MB).
@@ -21,6 +46,11 @@ public class ConveyorVisionOptions
     /// Base URL of the isolated Python FastAPI pretrained inference service.
     /// </summary>
     public string InferenceServiceUrl { get; set; } = "http://127.0.0.1:8001";
+
+    /// <summary>
+    /// Optional shared API key sent via X-Vision-Api-Key header to the Python Vision service.
+    /// </summary>
+    public string? InferenceApiKey { get; set; }
 
     public int InferenceTimeoutSeconds { get; set; } = 120;
 

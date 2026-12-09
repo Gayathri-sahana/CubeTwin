@@ -51,3 +51,56 @@ dotnet dotnet-ef database update --project CubeTwin.Api
 ```
 
 See [docs/API/Parcel-API.md](docs/API/Parcel-API.md) for the full API reference and setup details.
+
+## Parcel Image Storage (Conveyor Vision)
+
+Conveyor Vision parcel images are abstracted behind `IParcelImageStorage` / `IImageStorageService`:
+
+- **`Local` (default for local development):** Stores images on the local filesystem under `ConveyorVision:StoragePath` (default `App_Data/conveyor-vision-images`).
+- **`AzureBlob` (production / Azure Container Apps):** Stores images in a **private** Azure Blob Storage container (`PublicAccessType.None`) using streaming uploads/downloads. Public blob URLs and SAS tokens are never exposed; clients always fetch images through the authenticated `GET /api/conveyor-vision/parcels/{id}/image` endpoint.
+
+### Configuration (`ConveyorVision` section)
+
+| Key | Description | Default |
+|---|---|---|
+| `ConveyorVision:StorageProvider` | `"Local"` or `"AzureBlob"` | `"Local"` |
+| `ConveyorVision:StoragePath` | Local filesystem root when `StorageProvider` is `"Local"` | `"App_Data/conveyor-vision-images"` |
+| `ConveyorVision:AzureBlobServiceUri` | Blob service URI, e.g. `https://<account>.blob.core.windows.net` (required for `AzureBlob` unless using dev connection string) | `""` |
+| `ConveyorVision:AzureBlobContainerName` | Private blob container name | `"parcel-images"` |
+| `ConveyorVision:AzureManagedIdentityClientId` | Optional user-assigned Managed Identity client ID (`DefaultAzureCredential` uses system-assigned if omitted) | `""` |
+| `ConveyorVision:AzureBlobConnectionString` | Local/Azurite development connection string only (never commit or use in production) | `""` |
+
+### Azure Managed Identity Setup
+
+1. Enable a System-Assigned or User-Assigned Managed Identity on the Backend Azure Container App.
+2. Grant that identity the **`Storage Blob Data Contributor`** RBAC role on the target Azure Storage Account (or container scope).
+3. Ensure public anonymous access is disabled on the Storage Account and container (`PublicAccessType.None`).
+4. Configure environment variables on the Container App:
+   - `ConveyorVision__StorageProvider=AzureBlob`
+   - `ConveyorVision__AzureBlobServiceUri=https://<account>.blob.core.windows.net`
+   - `ConveyorVision__AzureBlobContainerName=parcel-images`
+   - `ConveyorVision__AzureManagedIdentityClientId=<client-id>` (only if using a user-assigned identity)
+
+### Migrating Existing Local Images to Azure Blob Storage
+
+Existing files in `App_Data/conveyor-vision-images` use the same `{Guid:N}{ext}` `ImageReference` as blob names, so database records remain unchanged. Run the built-in migration CLI (`ParcelImageMigrator`) from `backend/CubeTwin.Api`:
+
+```bash
+# 1. Dry run (no uploads or deletions)
+dotnet run -- --migrate-images --dry-run
+
+# 2. Upload missing blobs and verify existence + byte length (preserves local files)
+dotnet run -- --migrate-images
+
+# 3. Optional: delete local source files ONLY after remote blob size/existence is verified
+dotnet run -- --migrate-images --delete-verified-source
+```
+
+### Testing Storage Providers
+
+Run the backend test suite (includes `LocalImageStorageService`, mocked `AzureBlobParcelImageStorage`, `ParcelImageMigrator`, and controller authorization tests without requiring Azure credentials):
+
+```bash
+cd backend
+dotnet test CubeTwin.Api.Tests/CubeTwin.Api.Tests.csproj
+```

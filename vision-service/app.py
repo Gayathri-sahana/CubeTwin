@@ -1,13 +1,16 @@
+import asyncio
+import hmac
 import io
 import logging
 import os
+import threading
 from typing import Optional
 
 import cv2
 import numpy as np
 import torch
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from PIL import Image
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 from transformers import (
     AutoImageProcessor,
@@ -25,6 +28,12 @@ DEPTH_MODEL_ID = os.getenv(
     "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf",
 )
 DETECTION_THRESHOLD = float(os.getenv("DETECTION_THRESHOLD", "0.28"))
+VISION_DEVICE = os.getenv("VISION_DEVICE", "auto").strip().lower()
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
+MAX_CONCURRENT_INFERENCES = max(1, int(os.getenv("MAX_CONCURRENT_INFERENCES", "2")))
+VISION_API_KEY = os.getenv("VISION_API_KEY", "").strip()
+
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP"}
 
 REFERENCE_WIDTHS_MM = {
     "reference_card": 85.6,
@@ -35,6 +44,7 @@ REFERENCE_WIDTHS_MM = {
 }
 
 app = FastAPI(title="CubeTwin Conveyor Vision Inference Service", version="1.0.0")
+_inference_semaphore = asyncio.Semaphore(MAX_CONCURRENT_INFERENCES)
 
 
 class BoundingBoxOut(BaseModel):
@@ -66,9 +76,21 @@ class EstimationResponse(BaseModel):
     perspectiveCorrected: bool = False
 
 
+def resolve_inference_device(requested: str = VISION_DEVICE) -> str:
+    """Resolve target PyTorch device. Production containers set VISION_DEVICE=cpu."""
+    if requested == "cpu":
+        return "cpu"
+    if requested == "mps" and torch.backends.mps.is_available():
+        return "mps"
+    if requested == "auto" and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 class ModelRegistry:
-    def __init__(self) -> None:
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+    def __init__(self, device: Optional[str] = None) -> None:
+        self.device = device or resolve_inference_device()
+        self._lock = threading.Lock()
         self._det_processor = None
         self._det_model = None
         self._depth_processor = None
@@ -78,25 +100,28 @@ class ModelRegistry:
     def ensure_loaded(self) -> None:
         if self._det_model is not None and self._depth_model is not None:
             return
-        try:
-            logger.info("Loading detector %s on %s", DETECTOR_MODEL_ID, self.device)
-            self._det_processor = AutoProcessor.from_pretrained(DETECTOR_MODEL_ID)
-            self._det_model = AutoModelForZeroShotObjectDetection.from_pretrained(
-                DETECTOR_MODEL_ID
-            ).to(self.device)
-            self._det_model.eval()
+        with self._lock:
+            if self._det_model is not None and self._depth_model is not None:
+                return
+            try:
+                logger.info("Loading detector %s on %s", DETECTOR_MODEL_ID, self.device)
+                self._det_processor = AutoProcessor.from_pretrained(DETECTOR_MODEL_ID)
+                self._det_model = AutoModelForZeroShotObjectDetection.from_pretrained(
+                    DETECTOR_MODEL_ID
+                ).to(self.device)
+                self._det_model.eval()
 
-            logger.info("Loading depth estimator %s on %s", DEPTH_MODEL_ID, self.device)
-            self._depth_processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL_ID)
-            self._depth_model = AutoModelForDepthEstimation.from_pretrained(
-                DEPTH_MODEL_ID
-            ).to(self.device)
-            self._depth_model.eval()
-            self._load_error = None
-        except Exception as exc:
-            self._load_error = str(exc)
-            logger.exception("Failed to load pretrained vision models")
-            raise
+                logger.info("Loading depth estimator %s on %s", DEPTH_MODEL_ID, self.device)
+                self._depth_processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL_ID)
+                self._depth_model = AutoModelForDepthEstimation.from_pretrained(
+                    DEPTH_MODEL_ID
+                ).to(self.device)
+                self._depth_model.eval()
+                self._load_error = None
+            except Exception as exc:
+                self._load_error = str(exc)
+                logger.exception("Failed to load pretrained vision models")
+                raise
 
     @property
     def is_loaded(self) -> bool:
@@ -112,7 +137,7 @@ class ModelRegistry:
         inputs = self._det_processor(images=pil_img, text=prompt, return_tensors="pt").to(
             self.device
         )
-        with torch.no_grad():
+        with torch.inference_mode():
             outputs = self._det_model(**inputs)
 
         results = self._det_processor.post_process_grounded_object_detection(
@@ -153,16 +178,15 @@ class ModelRegistry:
     def estimate_depth_map(self, pil_img: Image.Image) -> np.ndarray:
         assert self._depth_processor is not None and self._depth_model is not None
         inputs = self._depth_processor(images=pil_img, return_tensors="pt").to(self.device)
-        with torch.no_grad():
+        with torch.inference_mode():
             outputs = self._depth_model(**inputs)
             predicted_depth = outputs.predicted_depth
-
-        prediction = torch.nn.functional.interpolate(
-            predicted_depth.unsqueeze(1),
-            size=pil_img.size[::-1],
-            mode="bicubic",
-            align_corners=False,
-        ).squeeze()
+            prediction = torch.nn.functional.interpolate(
+                predicted_depth.unsqueeze(1),
+                size=pil_img.size[::-1],
+                mode="bicubic",
+                align_corners=False,
+            ).squeeze()
         return prediction.detach().cpu().numpy().astype(np.float32)
 
 
@@ -172,21 +196,21 @@ registry = ModelRegistry()
 def refine_parcel_roi_with_opencv(
     cv_img: np.ndarray, box: BoundingBoxOut
 ) -> tuple[bool, Optional[float], Optional[float]]:
-    h_img, w_img = cv_img.shape[:2]
-    x = max(0, min(w_img - 1, int(np.floor(box.x))))
-    y = max(0, min(h_img - 1, int(np.floor(box.y))))
-    w = max(0, min(w_img - x, int(np.ceil(box.width))))
-    h = max(0, min(h_img - y, int(np.ceil(box.height))))
+    img_h, img_w = cv_img.shape[:2]
+    x1 = max(0, int(box.x))
+    y1 = max(0, int(box.y))
+    x2 = min(img_w, int(box.x + box.width))
+    y2 = min(img_h, int(box.y + box.height))
+    w = x2 - x1
+    h = y2 - y1
     if w < 8 or h < 8:
         return False, None, None
 
-    roi = cv_img[y : y + h, x : x + w]
+    roi = cv_img[y1:y2, x1:x2]
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blurred, 50, 150)
     contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return False, None, None
 
     min_area = max(100.0, w * h * 0.08)
     valid = [c for c in contours if cv2.contourArea(c) >= min_area]
@@ -195,57 +219,123 @@ def refine_parcel_roi_with_opencv(
 
     largest = max(valid, key=cv2.contourArea)
     rect = cv2.minAreaRect(largest)
-    long_side = float(max(rect[1][0], rect[1][1]))
-    short_side = float(min(rect[1][0], rect[1][1]))
-    if long_side <= 0 or short_side <= 0:
+    rw, rh = rect[1]
+    if rw <= 0 or rh <= 0:
         return False, None, None
 
+    long_side = max(rw, rh)
+    short_side = min(rw, rh)
     angle = abs(float(rect[2]))
     perspective_corrected = 1.0 < angle < 89.0
-    return perspective_corrected, long_side, short_side
+    return perspective_corrected, float(long_side), float(short_side)
 
 
 def estimate_height_from_depth(
     depth_map: np.ndarray, box: BoundingBoxOut
 ) -> tuple[Optional[float], list[str]]:
-    h_img, w_img = depth_map.shape[:2]
+    img_h, img_w = depth_map.shape[:2]
     x1 = max(0, int(box.x))
     y1 = max(0, int(box.y))
-    x2 = min(w_img, int(box.x + box.width))
-    y2 = min(h_img, int(box.y + box.height))
+    x2 = min(img_w, int(box.x + box.width))
+    y2 = min(img_h, int(box.y + box.height))
     if x2 - x1 < 8 or y2 - y1 < 8:
         return None, ["Parcel region too small for depth-based height estimation."]
 
-    # Sample inner 50% of parcel box to avoid edge bleed
+    # Top surface depth from inner 50% of parcel box
     inset_x = max(1, (x2 - x1) // 4)
     inset_y = max(1, (y2 - y1) // 4)
     parcel_patch = depth_map[y1 + inset_y : y2 - inset_y, x1 + inset_x : x2 - inset_x]
     if parcel_patch.size == 0:
         parcel_patch = depth_map[y1:y2, x1:x2]
 
-    # Sample surrounding ring outside parcel box as supporting surface reference
+    # Surrounding conveyor/surface ring just outside the parcel box
     pad = max(12, int(min(box.width, box.height) * 0.15))
-    sx1, sy1 = max(0, x1 - pad), max(0, y1 - pad)
-    sx2, sy2 = min(w_img, x2 + pad), min(h_img, y2 + pad)
-    ring_mask = np.ones((sy2 - sy1, sx2 - sx1), dtype=bool)
-    ring_mask[y1 - sy1 : y2 - sy1, x1 - sx1 : x2 - sx1] = False
-    ring_values = depth_map[sy1:sy2, sx1:sx2][ring_mask]
+    ox1 = max(0, x1 - pad)
+    oy1 = max(0, y1 - pad)
+    ox2 = min(img_w, x2 + pad)
+    oy2 = min(img_h, y2 + pad)
+
+    ring_mask = np.ones((oy2 - oy1, ox2 - ox1), dtype=bool)
+    ring_mask[(y1 - oy1) : (y2 - oy1), (x1 - ox1) : (x2 - ox1)] = False
+    outer_patch = depth_map[oy1:oy2, ox1:ox2]
+    ring_values = outer_patch[ring_mask]
 
     if ring_values.size < 20:
-        return None, [
-            "Insufficient background surface around parcel to estimate height; enter height manually or upload a side view."
-        ]
+        return None, ["Insufficient surrounding surface area to estimate height from depth."]
 
-    parcel_depth_m = float(np.percentile(parcel_patch, 25))
     surface_depth_m = float(np.median(ring_values))
+    parcel_depth_m = float(np.percentile(parcel_patch, 25))
     delta_m = surface_depth_m - parcel_depth_m
 
+    # Realistic parcel height range: 20 mm to 2500 mm
     if delta_m < 0.02 or delta_m > 2.5:
         return None, [
             "Height could not be reliably determined from this single camera angle. Please enter height manually or upload a side view."
         ]
 
     return round(delta_m * 1000.0, 1), []
+
+
+def _validate_and_decode_image(raw_bytes: bytes) -> Image.Image:
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty image upload.")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Image exceeds maximum allowed size of {MAX_UPLOAD_BYTES} bytes.",
+        )
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as probe:
+            img_format = (probe.format or "").upper()
+            if img_format not in ALLOWED_IMAGE_FORMATS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unsupported image format. Allowed formats: JPEG, PNG, WEBP.",
+                )
+            probe.verify()
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            return img.convert("RGB")
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid or corrupted image file: {exc}") from exc
+
+
+def _validate_reference_params(
+    reference_object_type: Optional[str], reference_width_mm: Optional[float]
+) -> Optional[str]:
+    normalized_type: Optional[str] = None
+    if reference_object_type is not None and reference_object_type.strip():
+        candidate = reference_object_type.strip().lower()
+        if candidate not in REFERENCE_WIDTHS_MM:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported referenceObjectType. Allowed values: reference_card, credit card, id card, ruler, calibration_marker.",
+            )
+        normalized_type = (
+            "reference_card"
+            if candidate in ("credit card", "id card")
+            else candidate
+        )
+
+    if reference_width_mm is not None and (
+        not np.isfinite(reference_width_mm) or reference_width_mm <= 0 or reference_width_mm > 5000
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="referenceWidthMm must be between 0 and 5000 mm.",
+        )
+
+    return normalized_type
+
+
+def _run_inference_sync(pil_img: Image.Image) -> tuple[list[BoundingBoxOut], np.ndarray]:
+    registry.ensure_loaded()
+    detections = registry.detect_objects(pil_img)
+    depth_map = registry.estimate_depth_map(pil_img)
+    return detections, depth_map
 
 
 @app.get("/health")
@@ -265,42 +355,39 @@ async def estimate(
     file: UploadFile = File(...),
     referenceObjectType: Optional[str] = Form(None),
     referenceWidthMm: Optional[float] = Form(None),
+    x_vision_api_key: Optional[str] = Header(default=None, alias="X-Vision-Api-Key"),
 ):
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Empty image upload.")
+    if VISION_API_KEY and not hmac.compare_digest(x_vision_api_key or "", VISION_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing vision API key.")
 
-    try:
-        pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
+    normalized_ref_type = _validate_reference_params(referenceObjectType, referenceWidthMm)
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    pil_img = _validate_and_decode_image(raw_bytes)
 
     cv_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
     img_w, img_h = pil_img.size
 
     try:
-        registry.ensure_loaded()
+        async with _inference_semaphore:
+            detections, depth_map = await asyncio.to_thread(_run_inference_sync, pil_img)
     except Exception as exc:
+        logger.warning("Vision inference failed: %s", type(exc).__name__)
         return EstimationResponse(
             modelAvailable=False,
             modelUsed=f"{DETECTOR_MODEL_ID} + {DEPTH_MODEL_ID}",
-            statusMessage=f"Pretrained models could not be loaded: {exc}",
+            statusMessage=f"Pretrained models could not complete inference: {exc}",
             warnings=["AI inference models unavailable; please enter measurements manually."],
             imageWidthPx=img_w,
             imageHeightPx=img_h,
             requiresManualHeight=True,
         )
 
-    detections = registry.detect_objects(pil_img)
     parcel_boxes = [d for d in detections if not d.isReferenceObject]
     ref_boxes = [
         d
         for d in detections
         if d.isReferenceObject
-        and (
-            not referenceObjectType
-            or d.label.lower() == referenceObjectType.strip().lower()
-        )
+        and (not normalized_ref_type or d.label.lower() == normalized_ref_type)
     ]
 
     parcel_box = max(parcel_boxes, key=lambda b: b.confidence, default=None)
@@ -321,7 +408,6 @@ async def estimate(
     perspective_corrected, contour_w_px, contour_h_px = refine_parcel_roi_with_opencv(
         cv_img, parcel_box
     )
-    depth_map = registry.estimate_depth_map(pil_img)
 
     warnings: list[str] = []
     mm_per_pixel: Optional[float] = None

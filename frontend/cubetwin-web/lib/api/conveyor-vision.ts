@@ -75,6 +75,7 @@ export async function processParcelImage(
   const response = await request(`/api/conveyor-vision/parcels/${id}/process`, {
     method: "POST",
     body: JSON.stringify(input ?? {}),
+    timeoutMs: 120_000,
   });
   return response.json();
 }

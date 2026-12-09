@@ -109,7 +109,16 @@ public class PythonVisionClient : IPythonVisionClient
                 form.Add(new StringContent(refWidthMm.ToString(System.Globalization.CultureInfo.InvariantCulture)), "referenceWidthMm");
             }
 
-            using var response = await _http.PostAsync("estimate", form, ct);
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "estimate")
+            {
+                Content = form
+            };
+            if (!string.IsNullOrWhiteSpace(_options.InferenceApiKey))
+            {
+                httpRequest.Headers.Add("X-Vision-Api-Key", _options.InferenceApiKey.Trim());
+            }
+
+            using var response = await _http.SendAsync(httpRequest, ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Python vision service returned status {StatusCode}", response.StatusCode);

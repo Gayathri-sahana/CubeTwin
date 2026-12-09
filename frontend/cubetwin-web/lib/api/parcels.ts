@@ -40,31 +40,76 @@ async function readErrorPayload(response: Response): Promise<{ message: string; 
   return { message: `The server returned an error (${response.status}).` };
 }
 
-async function executeFetch(path: string, options?: RequestInit, csrfToken?: string): Promise<Response> {
-  const headers = new Headers(options?.headers);
-  if (!headers.has("Content-Type") && !(options?.body instanceof FormData)) {
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
+export type ApiRequestInit = RequestInit & {
+  timeoutMs?: number;
+};
+
+async function executeFetch(path: string, options?: ApiRequestInit, csrfToken?: string): Promise<Response> {
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: externalSignal, ...fetchOptions } =
+    options ?? {};
+
+  const headers = new Headers(fetchOptions.headers);
+  if (!headers.has("Content-Type") && !(fetchOptions.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
   if (csrfToken) {
     headers.set(CSRF_HEADER_NAME, csrfToken);
   }
 
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    timeoutMs > 0 && Number.isFinite(timeoutMs)
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
   try {
     return await fetch(path, {
-      ...options,
+      ...fetchOptions,
+      signal: controller.signal,
       headers,
       credentials: "same-origin",
       cache: "no-store",
     });
-  } catch {
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
+    if (timedOut) {
+      throw new ApiError(
+        "The request timed out. Please try again.",
+        408,
+      );
+    }
     throw new ApiError(
       "Cannot reach the CubeTwin API. Make sure the backend is running.",
       0,
     );
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
-export async function request(path: string, options?: RequestInit): Promise<Response> {
+export async function request(path: string, options?: ApiRequestInit): Promise<Response> {
   const mutating = isMutatingMethod(options?.method);
   const csrfToken = mutating ? await ensureCsrfToken() : undefined;
 

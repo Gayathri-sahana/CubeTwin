@@ -98,6 +98,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
                           subtitle: "Login Accounts, Invitations & Access Control",
                           mode: "live-db" as const,
                         }
+                    : pathname.startsWith("/reports")
+                      ? {
+                          title: "Reports & Analytics",
+                          subtitle: "Operational KPIs, Utilization & Exports",
+                          mode: "live-db" as const,
+                        }
                     : pathname.startsWith("/control-tower")
                       ? {
                           title: "AI Control Tower",
