@@ -21,7 +21,14 @@ import {
   Warehouse,
   X,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { emitNotificationsUpdated } from "@/lib/api/notifications";
+import {
+  getDriverPortalDashboard,
+  getDriverPortalRoute,
+  reportDriverPortalDeliveryException,
+  updateDriverPortalStopStatus,
+} from "@/lib/api/driver-portal";
 import { getParcels } from "@/lib/api/parcels";
 import {
   getRoute,
@@ -56,13 +63,6 @@ import {
   RouteStopStatusBadge,
 } from "@/components/routes/RouteStatusBadge";
 
-// Pre-authentication context: when backend auth is added, the server's
-// authenticated user claims will populate driver identity instead of preview selection.
-const WORKSPACE_IDENTITY_CONTEXT: DriverIdentityContext = {
-  mode: "supervisor_preview",
-  authenticatedDriverId: null,
-};
-
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
@@ -83,6 +83,12 @@ type ConfirmStopAction = {
 };
 
 export default function DriverDashboardPage() {
+  const { user } = useAuth();
+  const isAuthenticatedDriver = user?.role === "Driver";
+  const identityContext: DriverIdentityContext = isAuthenticatedDriver
+    ? { mode: "authenticated_driver", authenticatedDriverId: user?.driverId ?? null }
+    : { mode: "supervisor_preview", authenticatedDriverId: null };
+
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [routes, setRoutes] = useState<RouteSummary[]>([]);
   const [parcelLookup, setParcelLookup] = useState<
@@ -141,25 +147,87 @@ export default function DriverDashboardPage() {
     };
   }, []);
 
-  // Load fleet trucks & routes on mount from live backend APIs (Supervisor Preview; no sessionStorage).
+  // Load live data: authenticated Drivers use /api/driver/me/* exclusively;
+  // Administrators and Supervisors use Supervisor Preview across fleet endpoints.
+  const loadPortalOrFleetData = useCallback(async () => {
+    if (isAuthenticatedDriver) {
+      const dash = await getDriverPortalDashboard();
+      const firstRouteTruck = dash.routes[0]?.truck ?? null;
+      const driverTruckList: Truck[] = dash.currentAssignment
+        ? [
+            {
+              id: dash.currentAssignment.truckId,
+              truckCode: dash.currentAssignment.truckCode,
+              registrationNumber: dash.currentAssignment.registrationNumber,
+              truckType: dash.currentAssignment.truckType,
+              lengthM: 0,
+              widthM: 0,
+              heightM: 0,
+              maxWeightCapacityKg: firstRouteTruck?.maxWeightCapacity ?? 0,
+              status: firstRouteTruck?.status ?? "Available",
+              parcelCount: dash.routes.reduce((acc, r) => acc + r.parcelCount, 0),
+              assignedWeight: dash.routes.reduce((acc, r) => acc + r.assignedWeight, 0),
+              remainingWeight: 0,
+              assignedDriverId: dash.driver.driverId,
+              assignedDriverCode: dash.driver.driverCode,
+              assignedDriverName: dash.driver.fullName,
+            },
+          ]
+        : [];
+
+      setTrucks(driverTruckList);
+      setRoutes(dash.routes);
+      setParcelLookup(new Map());
+      setSelectedTruckId(dash.currentAssignment?.truckId ?? "");
+      setAssignedDriver(
+        dash.currentAssignment
+          ? {
+              truckId: dash.currentAssignment.truckId,
+              truckCode: dash.currentAssignment.truckCode,
+              hasAssignedDriver: true,
+              assignmentId: dash.currentAssignment.assignmentId,
+              driverId: dash.driver.driverId,
+              driverCode: dash.driver.driverCode,
+              fullName: dash.driver.fullName,
+              phoneNumber: dash.driver.phoneNumber,
+              licenceStatus: dash.driver.licenceStatus as TruckAssignedDriver["licenceStatus"],
+              assignedAtUtc: dash.currentAssignment.assignedAtUtc,
+            }
+          : null,
+      );
+      return dash.routes;
+    }
+
+    const [truckList, routeList, parcelList] = await Promise.all([
+      getTrucks(),
+      getRoutes(),
+      getParcels(),
+    ]);
+    setTrucks(truckList);
+    setRoutes(routeList);
+    setParcelLookup(buildParcelLookupMap(parcelList));
+
+    setSelectedTruckId((prev) => {
+      if (prev && truckList.some((t) => t.id === prev)) return prev;
+      const truckWithActiveRoute = truckList.find((t) =>
+        routeList.some(
+          (r) => r.truckId === t.id && isActiveRouteStatus(r.status),
+        ),
+      );
+      return truckWithActiveRoute?.id ?? truckList[0]?.id ?? "";
+    });
+    return routeList;
+  }, [isAuthenticatedDriver]);
+
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getTrucks(), getRoutes(), getParcels()])
-      .then(([truckList, routeList, parcelList]) => {
-        if (cancelled) return;
-        setTrucks(truckList);
-        setRoutes(routeList);
-        setParcelLookup(buildParcelLookupMap(parcelList));
-        setInitialError("");
-
-        const truckWithActiveRoute = truckList.find((t) =>
-          routeList.some(
-            (r) => r.truckId === t.id && isActiveRouteStatus(r.status),
-          ),
-        );
-        const defaultTruckId =
-          truckWithActiveRoute?.id ?? truckList[0]?.id ?? "";
-        setSelectedTruckId(defaultTruckId);
+    const run = async () => {
+      await loadPortalOrFleetData();
+    };
+    Promise.resolve()
+      .then(run)
+      .then(() => {
+        if (!cancelled) setInitialError("");
       })
       .catch((error) => {
         if (!cancelled) {
@@ -174,7 +242,7 @@ export default function DriverDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadPortalOrFleetData]);
 
   const selectedTruck = useMemo(
     () => trucks.find((t) => t.id === selectedTruckId) ?? null,
@@ -182,7 +250,7 @@ export default function DriverDashboardPage() {
   );
 
   useEffect(() => {
-    if (!selectedTruckId) return;
+    if (isAuthenticatedDriver || !selectedTruckId) return;
     let cancelled = false;
     getTruckAssignedDriver(selectedTruckId)
       .then((info) => {
@@ -197,7 +265,7 @@ export default function DriverDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTruckId]);
+  }, [selectedTruckId, isAuthenticatedDriver]);
 
   // Strictly scope routes to the selected truck only.
   const truckActiveRoutes = useMemo(
@@ -234,7 +302,10 @@ export default function DriverDashboardPage() {
       return;
     }
     let cancelled = false;
-    getRoute(activeRouteId)
+    const fetchDetail = isAuthenticatedDriver
+      ? getDriverPortalRoute(activeRouteId)
+      : getRoute(activeRouteId);
+    fetchDetail
       .then((detail) => {
         if (!cancelled) {
           setRouteDetail(detail);
@@ -254,7 +325,7 @@ export default function DriverDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeRouteId]);
+  }, [activeRouteId, isAuthenticatedDriver]);
 
   const displayedDetail =
     activeRouteId && routeDetail?.id === activeRouteId ? routeDetail : null;
@@ -291,19 +362,14 @@ export default function DriverDashboardPage() {
 
   const reloadAll = useCallback(async () => {
     try {
-      const [truckList, routeList, parcelList] = await Promise.all([
-        getTrucks(),
-        getRoutes(),
-        getParcels(),
-      ]);
-      setTrucks(truckList);
-      setRoutes(routeList);
-      setParcelLookup(buildParcelLookupMap(parcelList));
+      const routeList = await loadPortalOrFleetData();
       setInitialError("");
 
       const targetId = activeRouteId;
       if (targetId && routeList.some((r) => r.id === targetId)) {
-        const detail = await getRoute(targetId);
+        const detail = isAuthenticatedDriver
+          ? await getDriverPortalRoute(targetId)
+          : await getRoute(targetId);
         setRouteDetail(detail);
         setDetailError("");
       }
@@ -316,7 +382,7 @@ export default function DriverDashboardPage() {
       setRefreshing(false);
       setDetailLoading(false);
     }
-  }, [activeRouteId]);
+  }, [activeRouteId, isAuthenticatedDriver, loadPortalOrFleetData]);
 
   function handleRetryInitial() {
     setLoadingInitial(true);
@@ -335,7 +401,10 @@ export default function DriverDashboardPage() {
     if (!activeRouteId) return;
     setDetailLoading(true);
     setDetailError("");
-    getRoute(activeRouteId)
+    const fetchDetail = isAuthenticatedDriver
+      ? getDriverPortalRoute(activeRouteId)
+      : getRoute(activeRouteId);
+    fetchDetail
       .then((detail) => {
         setRouteDetail(detail);
         setDetailError("");
@@ -378,15 +447,24 @@ export default function DriverDashboardPage() {
     setArrivingStopId(stop.id);
     setActionError("");
     try {
-      await updateRouteStop(displayedDetail.id, stop.id, {
-        stopName: stop.stopName,
-        destination: stop.destination,
-        address: stop.address,
-        sequenceNumber: stop.sequenceNumber,
-        status: "Arrived",
-        estimatedArrival: stop.estimatedArrival,
-        actualArrival: stop.actualArrival ?? new Date().toISOString(),
-      });
+      if (isAuthenticatedDriver) {
+        await updateDriverPortalStopStatus(
+          displayedDetail.id,
+          stop.id,
+          "Arrived",
+          stop.actualArrival ?? new Date().toISOString(),
+        );
+      } else {
+        await updateRouteStop(displayedDetail.id, stop.id, {
+          stopName: stop.stopName,
+          destination: stop.destination,
+          address: stop.address,
+          sequenceNumber: stop.sequenceNumber,
+          status: "Arrived",
+          estimatedArrival: stop.estimatedArrival,
+          actualArrival: stop.actualArrival ?? new Date().toISOString(),
+        });
+      }
       await reloadAll();
       emitNotificationsUpdated();
       showBanner(`Stop #${stop.sequenceNumber} (${stop.stopName}) marked Arrived.`);
@@ -411,18 +489,29 @@ export default function DriverDashboardPage() {
     setConfirmError("");
     const { stop, targetStatus } = confirmAction;
     try {
-      await updateRouteStop(displayedDetail.id, stop.id, {
-        stopName: stop.stopName,
-        destination: stop.destination,
-        address: stop.address,
-        sequenceNumber: stop.sequenceNumber,
-        status: targetStatus,
-        estimatedArrival: stop.estimatedArrival,
-        actualArrival:
+      if (isAuthenticatedDriver) {
+        await updateDriverPortalStopStatus(
+          displayedDetail.id,
+          stop.id,
+          targetStatus,
           targetStatus === "Completed"
             ? stop.actualArrival ?? new Date().toISOString()
             : stop.actualArrival,
-      });
+        );
+      } else {
+        await updateRouteStop(displayedDetail.id, stop.id, {
+          stopName: stop.stopName,
+          destination: stop.destination,
+          address: stop.address,
+          sequenceNumber: stop.sequenceNumber,
+          status: targetStatus,
+          estimatedArrival: stop.estimatedArrival,
+          actualArrival:
+            targetStatus === "Completed"
+              ? stop.actualArrival ?? new Date().toISOString()
+              : stop.actualArrival,
+        });
+      }
       setConfirmAction(null);
       await reloadAll();
       emitNotificationsUpdated();
@@ -464,15 +553,22 @@ export default function DriverDashboardPage() {
     setExceptionBusy(true);
     setExceptionError("");
     try {
-      const alert = await reportDeliveryException(
-        displayedDetail.id,
-        exceptionTarget.stop.id,
-        exceptionTarget.parcel.parcelId,
-        {
-          reason: trimmedReason,
-          actorDisplayName: exceptionDriverName.trim() || undefined,
-        },
-      );
+      const alert = isAuthenticatedDriver
+        ? await reportDriverPortalDeliveryException(
+            displayedDetail.id,
+            exceptionTarget.stop.id,
+            exceptionTarget.parcel.parcelId,
+            trimmedReason,
+          )
+        : await reportDeliveryException(
+            displayedDetail.id,
+            exceptionTarget.stop.id,
+            exceptionTarget.parcel.parcelId,
+            {
+              reason: trimmedReason,
+              actorDisplayName: exceptionDriverName.trim() || undefined,
+            },
+          );
       setExceptionTarget(null);
       await reloadAll();
       emitNotificationsUpdated();
@@ -499,15 +595,15 @@ export default function DriverDashboardPage() {
             </h1>
             <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-800">
               <Navigation className="h-3 w-3" />
-              {WORKSPACE_IDENTITY_CONTEXT.mode === "supervisor_preview"
+              {identityContext.mode === "supervisor_preview"
                 ? "Supervisor Preview"
                 : "Authenticated Driver"}
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-500">
-            Supervisor preview of an assigned driver&apos;s operational view.
-            Driver, truck, and route data are loaded live from the database
-            (authentication not yet enabled).
+            {identityContext.mode === "supervisor_preview"
+              ? "Supervisor preview of an assigned driver's operational view."
+              : "Your assigned truck, delivery stops, parcels, and exception reporting."}
           </p>
         </div>
 
@@ -524,32 +620,62 @@ export default function DriverDashboardPage() {
         </button>
       </section>
 
-      {/* Supervisor Truck Preview Selector */}
+      {/* Truck Assignment (Read-Only for Drivers; Selector for Supervisor Preview) */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label className="block">
-            <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-600">
-              <TruckIcon className="h-3.5 w-3.5 text-blue-600" />
-              Preview Truck (Supervisor Mode)
-            </span>
-            <select
-              value={selectedTruckId}
-              onChange={(e) => handleTruckChange(e.target.value)}
-              disabled={loadingInitial || trucks.length === 0}
-              className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500"
-            >
-              {trucks.length === 0 ? (
-                <option value="">No trucks available</option>
-              ) : (
-                trucks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.truckCode} ({t.registrationNumber}) —{" "}
-                    {truckStatusLabels[t.status]}
-                  </option>
-                ))
-              )}
-            </select>
-          </label>
+          {isAuthenticatedDriver ? (
+            <div className="block">
+              <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-600">
+                <TruckIcon className="h-3.5 w-3.5 text-blue-600" />
+                Assigned Truck
+              </span>
+              <div className="flex min-h-[44px] items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                {loadingInitial ? (
+                  <span className="text-slate-500">Loading assigned truck...</span>
+                ) : selectedTruck ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-900">
+                      {selectedTruck.truckCode}
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      ({selectedTruck.registrationNumber})
+                    </span>
+                    <span className="rounded bg-blue-100 px-1.5 py-0.5 text-xs font-medium text-blue-800">
+                      {truckStatusLabels[selectedTruck.status]}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="font-medium text-amber-700">
+                    No truck currently assigned to your driver profile
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <label className="block">
+              <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-600">
+                <TruckIcon className="h-3.5 w-3.5 text-blue-600" />
+                Preview Truck (Supervisor Mode)
+              </span>
+              <select
+                value={selectedTruckId}
+                onChange={(e) => handleTruckChange(e.target.value)}
+                disabled={loadingInitial || trucks.length === 0}
+                className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500"
+              >
+                {trucks.length === 0 ? (
+                  <option value="">No trucks available</option>
+                ) : (
+                  trucks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.truckCode} ({t.registrationNumber}) —{" "}
+                      {truckStatusLabels[t.status]}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+          )}
 
           <div className="block">
             <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-600">

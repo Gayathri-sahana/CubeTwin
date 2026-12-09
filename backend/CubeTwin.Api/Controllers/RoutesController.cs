@@ -1,16 +1,21 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Models.Auth;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
 using RouteEntity = CubeTwin.Api.Models.Route;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class RoutesController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
@@ -48,6 +53,8 @@ public class RoutesController : ControllerBase
 
     // POST /api/routes
     [HttpPost]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<RouteDetailResponse>> Create(CreateRouteRequest request)
     {
         var status = request.Status ?? RouteStatus.Planned;
@@ -123,6 +130,8 @@ public class RoutesController : ControllerBase
 
     // PUT /api/routes/{id}
     [HttpPut("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<RouteDetailResponse>> Update(Guid id, UpdateRouteRequest request)
     {
         if (request.Status is null || !Enum.IsDefined(request.Status.Value))
@@ -272,15 +281,17 @@ public class RoutesController : ControllerBase
 
     // DELETE /api/routes/{id}
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<IActionResult> Delete(Guid id)
     {
         var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == id);
         if (route is null) return NotFound(RouteNotFoundProblem(id));
 
-        if (route.Status == RouteStatus.InProgress || route.Status == RouteStatus.Completed)
+        if (route.Status != RouteStatus.Planned)
         {
             return ConflictProblem("Route cannot be deleted",
-                $"Route '{route.RouteCode}' has status {route.Status} and cannot be deleted.");
+                "Only Planned routes can be deleted. Completed and Cancelled routes are retained for operational history.");
         }
 
         var stopCount = await _db.RouteStops.CountAsync(s => s.RouteId == id);
@@ -308,6 +319,8 @@ public class RoutesController : ControllerBase
 
     // POST /api/routes/{routeId}/stops
     [HttpPost("{routeId:guid}/stops")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<RouteStopResponse>> AddStop(Guid routeId, CreateRouteStopRequest request)
     {
         var status = request.Status ?? RouteStopStatus.Pending;
@@ -389,6 +402,8 @@ public class RoutesController : ControllerBase
 
     // PUT /api/routes/{routeId}/stops/{stopId}
     [HttpPut("{routeId:guid}/stops/{stopId:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<RouteStopResponse>> UpdateStop(
         Guid routeId, Guid stopId, UpdateRouteStopRequest request)
     {
@@ -497,6 +512,9 @@ public class RoutesController : ControllerBase
             ? await _db.Database.BeginTransactionAsync()
             : null;
 
+        var previousStopDestination = stop.Destination;
+        var previousStopSequence = stop.SequenceNumber;
+
         stop.StopName = request.StopName.Trim();
         stop.Destination = request.Destination.Trim();
         stop.Address = string.IsNullOrWhiteSpace(request.Address) ? null : request.Address.Trim();
@@ -505,9 +523,14 @@ public class RoutesController : ControllerBase
         stop.EstimatedArrival = request.EstimatedArrival;
         stop.ActualArrival = request.ActualArrival;
 
-        // Synchronize assigned parcels to Delivered when a stop transitions to Completed.
+        var destinationOrSequenceChanged =
+            !string.Equals(previousStopDestination, stop.Destination, StringComparison.Ordinal) ||
+            previousStopSequence != stop.SequenceNumber;
+
+        // Keep assigned non-delivered parcels synchronized with stop destination/sequence,
+        // and transition assigned parcels to Delivered when a stop completes.
         var deliveredCount = 0;
-        if (nextStatus == RouteStopStatus.Completed)
+        if (nextStatus == RouteStopStatus.Completed || destinationOrSequenceChanged)
         {
             var assignedParcels = await _db.RouteStopParcels
                 .Where(sp => sp.RouteStopId == stopId)
@@ -516,13 +539,27 @@ public class RoutesController : ControllerBase
 
             foreach (var assignedParcel in assignedParcels)
             {
+                var parcelUpdated = false;
+                if (destinationOrSequenceChanged && assignedParcel.Status != ParcelStatus.Delivered)
+                {
+                    assignedParcel.Destination = stop.Destination;
+                    assignedParcel.DeliverySequence = stop.SequenceNumber;
+                    parcelUpdated = true;
+                }
+
                 // Preserve driver-reported Exception status and keep its ParcelDeliveryException alert active.
-                if (assignedParcel.Status != ParcelStatus.Delivered &&
+                if (nextStatus == RouteStopStatus.Completed &&
+                    assignedParcel.Status != ParcelStatus.Delivered &&
                     assignedParcel.Status != ParcelStatus.Exception)
                 {
                     assignedParcel.Status = ParcelStatus.Delivered;
-                    assignedParcel.UpdatedAtUtc = DateTime.UtcNow;
                     deliveredCount++;
+                    parcelUpdated = true;
+                }
+
+                if (parcelUpdated)
+                {
+                    assignedParcel.UpdatedAtUtc = DateTime.UtcNow;
                 }
             }
         }
@@ -559,7 +596,7 @@ public class RoutesController : ControllerBase
             }
             if (skippedOnActiveRoute)
             {
-                await _alerts.CreateAlertAsync(new CreateAlertRequest
+                var alertResult = await _alerts.CreateAlertAsync(new CreateAlertRequest
                 {
                     Category = AlertCategory.Route,
                     AlertType = AlertType.RouteStopSkipped,
@@ -571,6 +608,18 @@ public class RoutesController : ControllerBase
                     RouteStopId = stop.Id,
                     TruckId = route.TruckId
                 });
+
+                if (!alertResult.Succeeded)
+                {
+                    if (transaction is not null)
+                        await transaction.RollbackAsync();
+                    return StatusCode(alertResult.StatusCode, new ProblemDetails
+                    {
+                        Status = alertResult.StatusCode,
+                        Title = alertResult.ErrorTitle ?? "Could not create route stop skipped alert",
+                        Detail = alertResult.ErrorDetail
+                    });
+                }
             }
             if (transaction is not null)
                 await transaction.CommitAsync();
@@ -584,6 +633,12 @@ public class RoutesController : ControllerBase
                 return ConflictProblem("Duplicate stop sequence number",
                     $"Route '{route.RouteCode}' already has another stop with sequence number {request.SequenceNumber}.");
             }
+            throw;
+        }
+        catch
+        {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
             throw;
         }
 
@@ -605,6 +660,8 @@ public class RoutesController : ControllerBase
 
     // DELETE /api/routes/{routeId}/stops/{stopId}
     [HttpDelete("{routeId:guid}/stops/{stopId:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<IActionResult> DeleteStop(Guid routeId, Guid stopId)
     {
         var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
@@ -652,6 +709,7 @@ public class RoutesController : ControllerBase
 
     // POST /api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}
     [HttpPost("{routeId:guid}/stops/{stopId:guid}/parcels/{parcelId:guid}")]
+    [ValidateCsrf]
     public async Task<ActionResult<RouteStopParcelResponse>> AssignParcel(
         Guid routeId, Guid stopId, Guid parcelId)
     {
@@ -760,8 +818,10 @@ public class RoutesController : ControllerBase
         if (string.IsNullOrWhiteSpace(parcel.TruckId))
         {
             parcel.TruckId = route.Truck.TruckCode;
-            parcel.UpdatedAtUtc = DateTime.UtcNow;
         }
+        parcel.Destination = stop.Destination;
+        parcel.DeliverySequence = stop.SequenceNumber;
+        parcel.UpdatedAtUtc = DateTime.UtcNow;
 
         _db.RouteStopParcels.Add(assignment);
         route.UpdatedAt = DateTimeOffset.UtcNow;
@@ -769,6 +829,10 @@ public class RoutesController : ControllerBase
         try
         {
             await _db.SaveChangesAsync();
+            await _alerts.SyncTruckCapacityAlertAsync(route.Truck.TruckCode);
+            await _alerts.ResolveActiveAlertByDedupeKeyAsync(
+                $"IncompleteParcelInformation:{parcel.Id:D}",
+                $"Parcel '{parcel.TrackingNumber}' was assigned to stop '{stop.StopName}' on route '{route.RouteCode}' (truck '{route.Truck.TruckCode}').");
             if (transaction is not null)
                 await transaction.CommitAsync();
         }
@@ -811,6 +875,7 @@ public class RoutesController : ControllerBase
 
     // DELETE /api/routes/{routeId}/stops/{stopId}/parcels/{parcelId}
     [HttpDelete("{routeId:guid}/stops/{stopId:guid}/parcels/{parcelId:guid}")]
+    [ValidateCsrf]
     public async Task<IActionResult> UnassignParcel(Guid routeId, Guid stopId, Guid parcelId)
     {
         var route = await _db.Routes.FirstOrDefaultAsync(r => r.Id == routeId);
@@ -844,6 +909,9 @@ public class RoutesController : ControllerBase
             });
         }
 
+        var previousTruckCode = assignment.Parcel.TruckId;
+        var clearedTruckAssignment = false;
+
         if (assignment.Parcel.Status != ParcelStatus.Delivered)
         {
             var confirmedPlanCode = await _db.LoadingPlanItems
@@ -873,17 +941,34 @@ public class RoutesController : ControllerBase
                         i.LoadingPlan!.TruckId == route.TruckId &&
                         i.LoadingPlan.Status == LoadingPlanStatus.Draft);
 
-                if (!hasDraftPlacement)
+                if (!hasDraftPlacement && !string.IsNullOrWhiteSpace(assignment.Parcel.TruckId))
                 {
                     assignment.Parcel.TruckId = null;
                     assignment.Parcel.UpdatedAtUtc = DateTime.UtcNow;
+                    clearedTruckAssignment = true;
                 }
             }
         }
 
-        _db.RouteStopParcels.Remove(assignment);
-        route.UpdatedAt = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync();
+        await using var transaction = await BeginRelationalTransactionAsync();
+        try
+        {
+            _db.RouteStopParcels.Remove(assignment);
+            route.UpdatedAt = DateTimeOffset.UtcNow;
+            await _db.SaveChangesAsync();
+            if (clearedTruckAssignment && !string.IsNullOrWhiteSpace(previousTruckCode))
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(previousTruckCode);
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
+        }
+        catch
+        {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+            throw;
+        }
 
         if (_notifications is not null)
         {
@@ -902,6 +987,8 @@ public class RoutesController : ControllerBase
     // Driver-reported unsuccessful delivery workflow: marks the parcel as Exception
     // and raises a deduplicated ParcelDeliveryException alert atomically.
     [HttpPost("{routeId:guid}/stops/{stopId:guid}/parcels/{parcelId:guid}/delivery-exception")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<AlertDetailResponse>> ReportDeliveryException(
         Guid routeId, Guid stopId, Guid parcelId, ReportDeliveryExceptionRequest request)
     {
@@ -956,6 +1043,8 @@ public class RoutesController : ControllerBase
 
         await _db.SaveChangesAsync();
 
+        var (actorUserId, actorRole, actorDisplayName) = ResolveAuthenticatedActor(request.ActorDisplayName);
+
         var alertResult = await _alerts.CreateAlertAsync(new CreateAlertRequest
         {
             Category = AlertCategory.Parcel,
@@ -968,10 +1057,9 @@ public class RoutesController : ControllerBase
             TruckId = route.TruckId,
             RouteId = route.Id,
             RouteStopId = stop.Id,
-            ActorRole = UserRole.DeliveryDriver,
-            ActorDisplayName = string.IsNullOrWhiteSpace(request.ActorDisplayName)
-                ? null
-                : request.ActorDisplayName.Trim()
+            ActorRole = actorRole,
+            ActorUserId = actorUserId,
+            ActorDisplayName = actorDisplayName
         });
 
         if (!alertResult.Succeeded)
@@ -1009,11 +1097,14 @@ public class RoutesController : ControllerBase
     // Safely and idempotently reconciles existing routes whose stops are already Completed/Arrived
     // so that completed-stop parcels are Delivered and parent route status matches its stops.
     [HttpPost("reconcile")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<object>> Reconcile()
     {
         await using var transaction = await BeginRelationalTransactionAsync();
 
         var routesToCheck = await _db.Routes
+            .Include(r => r.Truck)
             .Include(r => r.Stops)
                 .ThenInclude(s => s.StopParcels)
                     .ThenInclude(sp => sp.Parcel)
@@ -1021,12 +1112,14 @@ public class RoutesController : ControllerBase
             .ToListAsync();
 
         var updatedRouteCodes = new List<string>();
+        var affectedTruckCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Guid? firstUpdatedRouteId = null;
         var parcelsUpdated = 0;
 
         foreach (var route in routesToCheck)
         {
             var routeChanged = false;
+            var routeDeliveredAny = false;
 
             foreach (var stop in route.Stops.OrderBy(s => s.SequenceNumber))
             {
@@ -1048,8 +1141,14 @@ public class RoutesController : ControllerBase
                         sp.Parcel.UpdatedAtUtc = DateTime.UtcNow;
                         parcelsUpdated++;
                         routeChanged = true;
+                        routeDeliveredAny = true;
                     }
                 }
+            }
+
+            if (routeDeliveredAny && route.Truck is not null && !string.IsNullOrWhiteSpace(route.Truck.TruckCode))
+            {
+                affectedTruckCodes.Add(route.Truck.TruckCode);
             }
 
             if (IsActiveRouteStatus(route.Status) && route.Stops.Count > 0)
@@ -1082,6 +1181,10 @@ public class RoutesController : ControllerBase
         if (updatedRouteCodes.Count > 0 || parcelsUpdated > 0)
         {
             await _db.SaveChangesAsync();
+            foreach (var truckCode in affectedTruckCodes)
+            {
+                await _alerts.SyncTruckCapacityAlertAsync(truckCode);
+            }
         }
         if (transaction is not null)
             await transaction.CommitAsync();
@@ -1393,4 +1496,50 @@ public class RoutesController : ControllerBase
         Title = "Route stop not found",
         Detail = $"No stop with id '{stopId}' exists on route '{routeId}'."
     };
+
+    private (Guid? UserId, UserRole Role, string? DisplayName) ResolveAuthenticatedActor(string? fallbackDisplayName)
+    {
+        if (User?.Identity?.IsAuthenticated == true)
+        {
+            var rawUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            Guid? userId = Guid.TryParse(rawUserId, out var parsedId) && parsedId != Guid.Empty
+                ? parsedId
+                : null;
+
+            var appRoles = User.FindAll(ClaimTypes.Role)
+                .Select(c => c.Value)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            var effectiveRole = UserRole.OperationsSupervisor;
+            if (appRoles.Count == 1 && LoginRoleMapper.TryParseRoleName(appRoles[0], out var appRole))
+            {
+                OperationsDesignation? designation = null;
+                if (appRole == AppRole.OperationsStaff)
+                {
+                    var rawDesignation = User.FindFirstValue(CubeTwinClaimTypes.Designation);
+                    if (Enum.TryParse<OperationsDesignation>(rawDesignation, ignoreCase: false, out var parsedDesig)
+                        && Enum.IsDefined(parsedDesig))
+                    {
+                        designation = parsedDesig;
+                    }
+                }
+
+                if (appRole != AppRole.OperationsStaff || designation.HasValue)
+                {
+                    effectiveRole = LoginRoleMapper.ToUserRole(appRole, designation);
+                }
+            }
+
+            var displayName = User.FindFirstValue(ClaimTypes.Email)
+                ?? User.FindFirstValue(ClaimTypes.Name);
+
+            return (userId, effectiveRole, displayName);
+        }
+
+        var trimmedFallback = string.IsNullOrWhiteSpace(fallbackDisplayName)
+            ? null
+            : fallbackDisplayName.Trim();
+        return (null, UserRole.OperationsSupervisor, trimmedFallback);
+    }
 }

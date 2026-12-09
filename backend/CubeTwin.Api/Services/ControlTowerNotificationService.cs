@@ -13,6 +13,8 @@ public record ControlTowerUpdateEvent(
 public interface IControlTowerNotificationService
 {
     Task PublishAsync(ControlTowerUpdateEvent update, CancellationToken ct = default);
+    Task PublishToGroupAsync(string groupName, ControlTowerUpdateEvent update, CancellationToken ct = default) =>
+        PublishAsync(update, ct);
 }
 
 public class ControlTowerNotificationService : IControlTowerNotificationService
@@ -30,21 +32,27 @@ public class ControlTowerNotificationService : IControlTowerNotificationService
         _logger = logger;
     }
 
-    public async Task PublishAsync(ControlTowerUpdateEvent update, CancellationToken ct = default)
+    public Task PublishAsync(ControlTowerUpdateEvent update, CancellationToken ct = default) =>
+        PublishToGroupAsync(ControlTowerHub.OperationsAllGroup, update, ct);
+
+    public async Task PublishToGroupAsync(string groupName, ControlTowerUpdateEvent update, CancellationToken ct = default)
     {
         try
         {
-            await _hubContext.Clients.All.SendAsync(EventName, update, ct);
+            await _hubContext.Clients
+                .Group(groupName)
+                .SendAsync(EventName, update, ct);
         }
         catch (Exception ex)
         {
             // Never allow notification delivery failures to break core operational persistence.
             _logger.LogWarning(
                 ex,
-                "Failed to broadcast Control Tower update {EventType} for {EntityType} {EntityId}",
+                "Failed to broadcast Control Tower update {EventType} for {EntityType} {EntityId} to group {GroupName}",
                 update.EventType,
                 update.EntityType,
-                update.EntityId);
+                update.EntityId,
+                groupName);
         }
     }
 }

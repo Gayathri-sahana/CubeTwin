@@ -48,6 +48,8 @@ import {
   type EscalateAlertInput,
   type ResolveAlertInput,
 } from "@/lib/types/alert";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import {
   AlertSeverityBadge,
   AlertStatusBadge,
@@ -76,6 +78,9 @@ function formatDateTime(iso: string | null | undefined) {
 type ActiveModal = "assign" | "reassign" | "escalate" | "resolve" | "dismiss" | null;
 
 export default function AlertDetailsPage() {
+  const { user } = useAuth();
+  const canManageAlerts = isSupervisorOrAdmin(user);
+
   const params = useParams<{ id: string }>();
   const alertId = typeof params?.id === "string" ? params.id : "";
 
@@ -157,9 +162,7 @@ export default function AlertDetailsPage() {
     setActionBusy("acknowledge");
     setActionError("");
     try {
-      await acknowledgeAlert(alert.id, {
-        actorRole: "OperationsSupervisor",
-      });
+      await acknowledgeAlert(alert.id, {});
       await loadAlertData();
       showSuccess(`Alert ${alert.alertCode} acknowledged.`);
     } catch (error) {
@@ -174,9 +177,7 @@ export default function AlertDetailsPage() {
     setActionBusy("start");
     setActionError("");
     try {
-      await startAlert(alert.id, {
-        actorRole: "OperationsSupervisor",
-      });
+      await startAlert(alert.id, {});
       await loadAlertData();
       showSuccess(`Started work on alert ${alert.alertCode}.`);
     } catch (error) {
@@ -241,16 +242,18 @@ export default function AlertDetailsPage() {
   const active = alert ? isActiveAlertStatus(alert.status) : false;
   const canAcknowledge = alert?.status === "New";
   const canAssign =
-    alert?.status === "New" || alert?.status === "Acknowledged";
+    canManageAlerts &&
+    (alert?.status === "New" || alert?.status === "Acknowledged");
   const canReassign =
-    alert?.status === "Assigned" || alert?.status === "InProgress";
+    canManageAlerts &&
+    (alert?.status === "Assigned" || alert?.status === "InProgress");
   const canStart =
     alert?.status === "New" ||
     alert?.status === "Acknowledged" ||
     alert?.status === "Assigned";
-  const canEscalate = active;
+  const canEscalate = canManageAlerts && active;
   const canResolve = active;
-  const canDismiss = active;
+  const canDismiss = canManageAlerts && active;
 
   const hasRelatedRecords = Boolean(
     alert &&
@@ -810,7 +813,7 @@ export default function AlertDetailsPage() {
         </>
       )}
 
-      {alert && (activeModal === "assign" || activeModal === "reassign") && (
+      {canManageAlerts && alert && (activeModal === "assign" || activeModal === "reassign") && (
         <AssignAlertModal
           mode={activeModal}
           alertCode={alert.alertCode}
@@ -821,7 +824,7 @@ export default function AlertDetailsPage() {
         />
       )}
 
-      {alert && activeModal === "escalate" && (
+      {canManageAlerts && alert && activeModal === "escalate" && (
         <EscalateAlertModal
           alertCode={alert.alertCode}
           currentLevel={alert.escalationLevel}
@@ -838,7 +841,7 @@ export default function AlertDetailsPage() {
         />
       )}
 
-      {alert && activeModal === "dismiss" && (
+      {canManageAlerts && alert && activeModal === "dismiss" && (
         <DismissAlertModal
           alertCode={alert.alertCode}
           onSubmit={handleDismissSubmit}

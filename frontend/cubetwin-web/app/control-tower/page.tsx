@@ -37,7 +37,13 @@ import {
   type ControlTowerRecommendationsResponse,
   type ControlTowerSeverity,
 } from "@/lib/types/control-tower";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { shouldRunControlTowerPollingFallback } from "@/lib/signalr/control-tower-connection";
 import { useControlTowerRealtime } from "@/lib/signalr/useControlTowerRealtime";
+import {
+  canConnectControlTowerRealtime,
+  isSupervisorOrAdmin,
+} from "@/lib/utils/auth-helpers";
 import {
   CONTROL_TOWER_ENTITY_TYPES,
   filterControlTowerExceptions,
@@ -54,6 +60,10 @@ function formatTimestamp(iso: string | Date): string {
 }
 
 export default function ControlTowerPage() {
+  const { user, status: authStatus } = useAuth();
+  const realtimeEnabled = canConnectControlTowerRealtime(authStatus, user);
+  const canUseControlTowerAi = isSupervisorOrAdmin(user);
+
   const [overview, setOverview] = useState<ControlTowerOverview | null>(null);
   const [recommendations, setRecommendations] =
     useState<ControlTowerRecommendationsResponse | null>(null);
@@ -127,20 +137,24 @@ export default function ControlTowerPage() {
     fetchControlTowerRef.current = fetchControlTower;
   }, [fetchControlTower]);
 
+  const triggerBackgroundRefresh = useCallback(() => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    fetchControlTowerRef
+      .current()
+      .catch(() => {
+        // Keep current view if a background realtime refresh fails
+      })
+      .finally(() => {
+        setLoading(false);
+        inFlightRef.current = false;
+      });
+  }, []);
+
   const { connectionState, lastEvent } = useControlTowerRealtime({
-    onUpdate: () => {
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
-      fetchControlTowerRef
-        .current()
-        .catch(() => {
-          // Keep current view if a background realtime refresh fails
-        })
-        .finally(() => {
-          setLoading(false);
-          inFlightRef.current = false;
-        });
-    },
+    enabled: realtimeEnabled,
+    onUpdate: triggerBackgroundRefresh,
+    onReconnected: triggerBackgroundRefresh,
   });
 
   async function handleManualRefresh() {
@@ -174,7 +188,7 @@ export default function ControlTowerPage() {
 
   // Fallback 45s polling only when SignalR is not Connected (does not re-run initial fetch).
   useEffect(() => {
-    if (connectionState === "Connected") return;
+    if (!shouldRunControlTowerPollingFallback(connectionState)) return;
     const timer = window.setInterval(() => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
@@ -433,8 +447,8 @@ export default function ControlTowerPage() {
             loading={refreshing}
           />
 
-          {/* Ask Control Tower AI */}
-          <AskControlTowerPanel />
+          {/* Ask Control Tower AI (Administrator and Supervisor only) */}
+          {canUseControlTowerAi && <AskControlTowerPanel />}
 
           {/* Exception Feed */}
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -600,6 +614,7 @@ export default function ControlTowerPage() {
       <ExceptionDetailDrawer
         exception={selectedException}
         loadingDetail={loadingDetail}
+        canExplainWithAi={canUseControlTowerAi}
         onClose={() => setSelectedException(null)}
       />
     </div>

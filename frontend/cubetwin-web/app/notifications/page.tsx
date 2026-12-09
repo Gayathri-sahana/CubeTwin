@@ -33,6 +33,12 @@ import {
   AlertSeverityBadge,
   AlertStatusBadge,
 } from "@/components/alerts/AlertBadges";
+import { useAuth } from "@/components/auth/AuthProvider";
+import {
+  getNotificationAlertHref,
+  isAdmin,
+  isSupervisorOrAdmin,
+} from "@/lib/utils/auth-helpers";
 
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
@@ -50,6 +56,14 @@ function formatDateTime(iso: string) {
 const PAGE_SIZE = 15;
 
 export default function NotificationsCentrePage() {
+  const { user } = useAuth();
+  const canFilterByRole = isSupervisorOrAdmin(user);
+  const allowedRoleFilterOptions: readonly UserRole[] = isAdmin(user)
+    ? userRoles
+    : canFilterByRole
+      ? userRoles.filter((role) => role !== "SystemAdministrator")
+      : [];
+
   const [notifications, setNotifications] = useState<AlertNotification[]>([]);
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -81,7 +95,12 @@ export default function NotificationsCentrePage() {
     successTimer.current = setTimeout(() => setSuccessMessage(""), 5000);
   }
 
-  const activeRole = roleFilter === "All" ? undefined : roleFilter;
+  const activeRole =
+    canFilterByRole &&
+    roleFilter !== "All" &&
+    allowedRoleFilterOptions.includes(roleFilter)
+      ? roleFilter
+      : undefined;
 
   const fetchNotifications = useCallback(async () => {
     try {
@@ -302,22 +321,29 @@ export default function NotificationsCentrePage() {
               </button>
             </div>
 
-            <select
-              value={roleFilter}
-              onChange={(e) => {
-                setRoleFilter(e.target.value as UserRole | "All");
-                setPage(1);
-              }}
-              aria-label="Filter by recipient role"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-            >
-              <option value="All">All recipient roles</option>
-              {userRoles.map((role) => (
-                <option key={role} value={role}>
-                  {userRoleLabels[role]}
-                </option>
-              ))}
-            </select>
+            {canFilterByRole && (
+              <select
+                value={
+                  roleFilter !== "All" &&
+                  allowedRoleFilterOptions.includes(roleFilter)
+                    ? roleFilter
+                    : "All"
+                }
+                onChange={(e) => {
+                  setRoleFilter(e.target.value as UserRole | "All");
+                  setPage(1);
+                }}
+                aria-label="Filter by recipient role"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                <option value="All">All recipient roles</option>
+                {allowedRoleFilterOptions.map((role) => (
+                  <option key={role} value={role}>
+                    {userRoleLabels[role]}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           {!loading && !loadError && (
@@ -381,94 +407,102 @@ export default function NotificationsCentrePage() {
         ) : (
           <>
             <ul className="space-y-3">
-              {notifications.map((n) => (
-                <li
-                  key={n.id}
-                  className={`rounded-xl border p-4 transition-colors ${
-                    n.isRead
-                      ? "border-slate-200 bg-white"
-                      : "border-blue-200 bg-blue-50/40"
-                  }`}
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="flex min-w-0 items-start gap-3">
-                      <span
-                        className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
-                          n.isRead ? "bg-slate-300" : "bg-blue-600"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2
-                            className={`text-sm ${
-                              n.isRead
-                                ? "font-medium text-slate-800"
-                                : "font-semibold text-slate-900"
-                            }`}
-                          >
-                            {n.title}
-                          </h2>
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                              n.isRead
-                                ? "bg-slate-100 text-slate-500"
-                                : "bg-blue-100 text-blue-700"
-                            }`}
-                          >
-                            {n.isRead ? "Read" : "Unread"}
-                          </span>
-                        </div>
-
-                        <p className="text-sm text-slate-600">{n.message}</p>
-
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-slate-500">
-                          {n.alertCode && (
-                            <Link
-                              href={`/alerts/${n.alertId}`}
-                              className="font-mono font-medium text-blue-600 hover:underline"
+              {notifications.map((n) => {
+                const alertHref = getNotificationAlertHref(user, n.alertId);
+                return (
+                  <li
+                    key={n.id}
+                    className={`rounded-xl border p-4 transition-colors ${
+                      n.isRead
+                        ? "border-slate-200 bg-white"
+                        : "border-blue-200 bg-blue-50/40"
+                    }`}
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span
+                          className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                            n.isRead ? "bg-slate-300" : "bg-blue-600"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2
+                              className={`text-sm ${
+                                n.isRead
+                                  ? "font-medium text-slate-800"
+                                  : "font-semibold text-slate-900"
+                              }`}
                             >
-                              {n.alertCode}
-                            </Link>
-                          )}
-                          <AlertSeverityBadge severity={n.alertSeverity} />
-                          <AlertStatusBadge status={n.alertStatus} />
-                          <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                            {userRoleLabels[n.recipientRole]}
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-slate-400">
-                            <Clock className="h-3 w-3" />
-                            {formatDateTime(n.createdAt)}
-                          </span>
+                              {n.title}
+                            </h2>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                n.isRead
+                                  ? "bg-slate-100 text-slate-500"
+                                  : "bg-blue-100 text-blue-700"
+                              }`}
+                            >
+                              {n.isRead ? "Read" : "Unread"}
+                            </span>
+                          </div>
+
+                          <p className="text-sm text-slate-600">{n.message}</p>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-slate-500">
+                            {n.alertCode &&
+                              (alertHref ? (
+                                <Link
+                                  href={alertHref}
+                                  className="font-mono font-medium text-blue-600 hover:underline"
+                                >
+                                  {n.alertCode}
+                                </Link>
+                              ) : (
+                                <span className="font-mono font-medium text-slate-600">
+                                  {n.alertCode}
+                                </span>
+                              ))}
+                            <AlertSeverityBadge severity={n.alertSeverity} />
+                            <AlertStatusBadge status={n.alertStatus} />
+                            <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                              {userRoleLabels[n.recipientRole]}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-slate-400">
+                              <Clock className="h-3 w-3" />
+                              {formatDateTime(n.createdAt)}
+                            </span>
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex shrink-0 items-center gap-2 pl-5 sm:pl-0">
-                      {!n.isRead && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkRead(n)}
-                          disabled={markingId !== null || markingAll}
-                          className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          {markingId === n.id ? "Marking..." : "Mark Read"}
-                        </button>
-                      )}
-                      {n.alertId && (
-                        <Link
-                          href={`/alerts/${n.alertId}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          View Alert
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </Link>
-                      )}
+                      <div className="flex shrink-0 items-center gap-2 pl-5 sm:pl-0">
+                        {!n.isRead && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkRead(n)}
+                            disabled={markingId !== null || markingAll}
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {markingId === n.id ? "Marking..." : "Mark Read"}
+                          </button>
+                        )}
+                        {alertHref && (
+                          <Link
+                            href={alertHref}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            View Alert
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Link>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
 
             <div className="mt-5 flex flex-col items-center justify-between gap-3 border-t border-slate-100 pt-4 sm:flex-row">

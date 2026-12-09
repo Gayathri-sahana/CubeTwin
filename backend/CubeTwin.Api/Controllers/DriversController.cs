@@ -1,11 +1,14 @@
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/drivers")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class DriversController : ControllerBase
 {
     private readonly IDriverService _drivers;
@@ -43,6 +46,8 @@ public class DriversController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<DriverDetailResponse>> Create(
         CreateDriverRequest request,
         CancellationToken cancellationToken = default)
@@ -55,6 +60,8 @@ public class DriversController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<DriverDetailResponse>> Update(
         Guid id,
         UpdateDriverRequest request,
@@ -68,6 +75,8 @@ public class DriversController : ControllerBase
     }
 
     [HttpPost("{id:guid}/activate")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<DriverSummaryResponse>> Activate(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -80,6 +89,8 @@ public class DriversController : ControllerBase
     }
 
     [HttpPost("{id:guid}/deactivate")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<DriverSummaryResponse>> Deactivate(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -102,6 +113,8 @@ public class DriversController : ControllerBase
     }
 
     [HttpPost("assignments")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<DriverAssignmentHistoryResponse>> Assign(
         AssignDriverRequest request,
         CancellationToken cancellationToken = default)
@@ -114,6 +127,8 @@ public class DriversController : ControllerBase
     }
 
     [HttpPost("assignments/{id:guid}/release")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<DriverAssignmentHistoryResponse>> ReleaseAssignment(
         Guid id,
         CancellationToken cancellationToken = default)

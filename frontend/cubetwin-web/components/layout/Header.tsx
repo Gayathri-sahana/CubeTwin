@@ -1,5 +1,9 @@
-import { Menu } from "lucide-react";
+"use client";
+
+import { LogOut, Menu } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
 import NotificationBell from "@/components/notifications/NotificationBell";
+import { formatRoleBadge } from "@/lib/utils/auth-helpers";
 
 type HeaderProps = {
   title: string;
@@ -14,6 +18,8 @@ export default function Header({
   mode,
   onMenuClick,
 }: HeaderProps) {
+  const { user, signOut } = useAuth();
+
   const badge =
     mode === "live-ai"
       ? {
@@ -21,7 +27,8 @@ export default function Header({
           dot: "bg-emerald-500",
           short: "Live Mode",
           detail: " · Supabase + AI Inference",
-          title: "Connected to Supabase PostgreSQL and pretrained AI inference service",
+          title:
+            "Connected to Supabase PostgreSQL and pretrained AI inference service",
         }
       : mode === "live-db"
         ? {
@@ -63,15 +70,36 @@ export default function Header({
       <div className="flex shrink-0 items-center gap-2.5">
         <NotificationBell />
         <div
-          className={`flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${badge.classes}`}
+          className={`hidden shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium xl:flex ${badge.classes}`}
           title={badge.title}
         >
           <span className={`h-2 w-2 rounded-full ${badge.dot}`} />
           <span>
             {badge.short}
-            <span className="hidden sm:inline">{badge.detail}</span>
+            <span className="hidden 2xl:inline">{badge.detail}</span>
           </span>
         </div>
+        {user && (
+          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <div className="hidden text-right sm:block">
+              <p className="max-w-40 truncate text-xs font-medium text-slate-800">
+                {user.email}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                {formatRoleBadge(user)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              title="Sign out"
+              aria-label="Sign out"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

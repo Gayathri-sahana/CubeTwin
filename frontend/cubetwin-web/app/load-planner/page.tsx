@@ -12,6 +12,8 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import PlacementManifest from "@/components/load-planner/PlacementManifest";
 import UtilizationSummary from "@/components/load-planner/UtilizationSummary";
 import {
@@ -48,6 +50,9 @@ const TruckViewport3D = dynamic(
 );
 
 export default function LoadPlannerPage() {
+  const { user } = useAuth();
+  const canFinalizePlans = isSupervisorOrAdmin(user);
+
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [routes, setRoutes] = useState<RouteSummary[]>([]);
   const [eligibleParcels, setEligibleParcels] = useState<Parcel[]>([]);
@@ -520,7 +525,7 @@ export default function LoadPlannerPage() {
                 </button>
               </div>
 
-              {activePlan?.isSaved && activePlan.status === "Draft" && (
+              {canFinalizePlans && activePlan?.isSaved && activePlan.status === "Draft" && (
                 <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3">
                   <button
                     type="button"

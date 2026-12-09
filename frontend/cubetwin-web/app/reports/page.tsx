@@ -27,6 +27,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import {
   downloadReportExport,
   getFleetUtilization,
@@ -68,6 +70,9 @@ const EXPORT_TARGETS: { type: ReportExportType; label: string }[] = [
 ];
 
 export default function ReportsAnalyticsPage() {
+  const { user } = useAuth();
+  const canViewFullReports = isSupervisorOrAdmin(user);
+
   const [preset, setPreset] = useState<DateRangePreset>("30d");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -100,8 +105,12 @@ export default function ReportsAnalyticsPage() {
       const [sumRes, parcelRes, fleetRes, vaRes] = await Promise.all([
         getReportSummary(activeRange.from, activeRange.to),
         getParcelAnalytics(activeRange.from, activeRange.to),
-        getFleetUtilization(activeRange.from, activeRange.to),
-        getVisionAlertsAnalytics(activeRange.from, activeRange.to),
+        canViewFullReports
+          ? getFleetUtilization(activeRange.from, activeRange.to)
+          : Promise.resolve(null),
+        canViewFullReports
+          ? getVisionAlertsAnalytics(activeRange.from, activeRange.to)
+          : Promise.resolve(null),
       ]);
       setSummary(sumRes);
       setParcels(parcelRes);
@@ -116,7 +125,7 @@ export default function ReportsAnalyticsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeRange]);
+  }, [activeRange, canViewFullReports]);
 
   useEffect(() => {
     if (activeRange.error) {
@@ -126,8 +135,12 @@ export default function ReportsAnalyticsPage() {
     Promise.all([
       getReportSummary(activeRange.from, activeRange.to),
       getParcelAnalytics(activeRange.from, activeRange.to),
-      getFleetUtilization(activeRange.from, activeRange.to),
-      getVisionAlertsAnalytics(activeRange.from, activeRange.to),
+      canViewFullReports
+        ? getFleetUtilization(activeRange.from, activeRange.to)
+        : Promise.resolve(null),
+      canViewFullReports
+        ? getVisionAlertsAnalytics(activeRange.from, activeRange.to)
+        : Promise.resolve(null),
     ])
       .then(([sumRes, parcelRes, fleetRes, vaRes]) => {
         if (cancelled) return;
@@ -151,7 +164,7 @@ export default function ReportsAnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeRange]);
+  }, [activeRange, canViewFullReports]);
 
   const effectiveError = activeRange.error || error;
 
@@ -159,7 +172,7 @@ export default function ReportsAnalyticsPage() {
     type: ReportExportType,
     format: ReportExportFormat,
   ) {
-    if (exportBusyKey || activeRange.error) return;
+    if (!canViewFullReports || exportBusyKey || activeRange.error) return;
     const key = `${type}:${format}`;
     setExportBusyKey(key);
     setExportError("");
@@ -328,50 +341,52 @@ export default function ReportsAnalyticsPage() {
         </section>
       )}
 
-      {/* Export Bar */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-            <Download className="h-4 w-4 text-blue-600" />
-            Export Operational Reports
+      {/* Export Bar (Administrator and Supervisor only) */}
+      {canViewFullReports && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+              <Download className="h-4 w-4 text-blue-600" />
+              Export Operational Reports
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {EXPORT_TARGETS.map(({ type, label }) => (
+                <div
+                  key={type}
+                  className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs"
+                >
+                  <span className="px-2 font-medium text-slate-700">{label}</span>
+                  {(["csv", "json"] as ReportExportFormat[]).map((fmt) => {
+                    const key = `${type}:${fmt}`;
+                    const busy = exportBusyKey === key;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        disabled={exportBusyKey !== null || Boolean(activeRange.error)}
+                        onClick={() => void handleExport(type, fmt)}
+                        className="ml-1 rounded px-2 py-1 font-medium uppercase text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                      >
+                        {busy ? "..." : fmt}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {EXPORT_TARGETS.map(({ type, label }) => (
-              <div
-                key={type}
-                className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs"
-              >
-                <span className="px-2 font-medium text-slate-700">{label}</span>
-                {(["csv", "json"] as ReportExportFormat[]).map((fmt) => {
-                  const key = `${type}:${fmt}`;
-                  const busy = exportBusyKey === key;
-                  return (
-                    <button
-                      key={fmt}
-                      type="button"
-                      disabled={exportBusyKey !== null || Boolean(activeRange.error)}
-                      onClick={() => void handleExport(type, fmt)}
-                      className="ml-1 rounded px-2 py-1 font-medium uppercase text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-                    >
-                      {busy ? "..." : fmt}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        </div>
-        {exportMessage && (
-          <p role="status" className="mt-2 text-xs text-emerald-700">
-            {exportMessage}
-          </p>
-        )}
-        {exportError && (
-          <p role="alert" className="mt-2 text-xs text-red-700">
-            {exportError}
-          </p>
-        )}
-      </section>
+          {exportMessage && (
+            <p role="status" className="mt-2 text-xs text-emerald-700">
+              {exportMessage}
+            </p>
+          )}
+          {exportError && (
+            <p role="alert" className="mt-2 text-xs text-red-700">
+              {exportError}
+            </p>
+          )}
+        </section>
+      )}
 
       {loading && !summary ? (
         <div className="flex min-h-64 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-500">
@@ -541,7 +556,7 @@ export default function ReportsAnalyticsPage() {
           )}
 
           {/* Fleet & Route Analytics */}
-          {fleet && (
+          {canViewFullReports && fleet && (
             <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -643,7 +658,7 @@ export default function ReportsAnalyticsPage() {
           )}
 
           {/* Conveyor Vision & Alerts */}
-          {visionAlerts && (
+          {canViewFullReports && visionAlerts && (
             <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>

@@ -1,44 +1,59 @@
 import type { Parcel, ParcelInput } from "@/lib/types/parcel";
-
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:5113";
+import {
+  clearCachedCsrfToken,
+  CSRF_HEADER_NAME,
+  emitUnauthorized,
+  ensureCsrfToken,
+  isMutatingMethod,
+} from "@/lib/api/csrf";
 
 // Error thrown for any failed request. The message is safe to show to users.
 export class ApiError extends Error {
   status: number;
+  title?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, title?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.title = title;
   }
 }
 
 // Turns a backend error response (ProblemDetails JSON) into a readable message.
-async function readErrorMessage(response: Response): Promise<string> {
+async function readErrorPayload(response: Response): Promise<{ message: string; title?: string }> {
   try {
     const body = await response.json();
+    const title = typeof body?.title === "string" ? body.title : undefined;
     if (body?.errors && typeof body.errors === "object") {
       const messages = Object.values(body.errors as Record<string, string[]>)
         .flat()
         .filter((m) => !m.startsWith("The JSON value could not be converted"));
-      if (messages.length > 0) return messages.join(" ");
-      return "Some of the values are invalid. Please check the form.";
+      if (messages.length > 0) return { message: messages.join(" "), title };
+      return { message: "Some of the values are invalid. Please check the form.", title };
     }
-    if (body?.detail) return body.detail;
-    if (body?.title) return body.title;
+    if (body?.detail) return { message: body.detail, title };
+    if (title) return { message: title, title };
   } catch {
     // Response had no JSON body; fall through to the generic message.
   }
-  return `The server returned an error (${response.status}).`;
+  return { message: `The server returned an error (${response.status}).` };
 }
 
-export async function request(path: string, options?: RequestInit): Promise<Response> {
-  let response: Response;
+async function executeFetch(path: string, options?: RequestInit, csrfToken?: string): Promise<Response> {
+  const headers = new Headers(options?.headers);
+  if (!headers.has("Content-Type") && !(options?.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (csrfToken) {
+    headers.set(CSRF_HEADER_NAME, csrfToken);
+  }
+
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    return await fetch(path, {
       ...options,
-      headers: { "Content-Type": "application/json", ...options?.headers },
+      headers,
+      credentials: "same-origin",
       cache: "no-store",
     });
   } catch {
@@ -47,9 +62,33 @@ export async function request(path: string, options?: RequestInit): Promise<Resp
       0,
     );
   }
-  if (!response.ok) {
-    throw new ApiError(await readErrorMessage(response), response.status);
+}
+
+export async function request(path: string, options?: RequestInit): Promise<Response> {
+  const mutating = isMutatingMethod(options?.method);
+  const csrfToken = mutating ? await ensureCsrfToken() : undefined;
+
+  let response = await executeFetch(path, options, csrfToken);
+
+  // If a mutating call failed due to a stale CSRF token, refresh once and retry.
+  if (mutating && response.status === 400) {
+    const cloned = response.clone();
+    const payload = await readErrorPayload(cloned);
+    if (payload.title === "Invalid CSRF token") {
+      clearCachedCsrfToken();
+      const freshToken = await ensureCsrfToken(true);
+      response = await executeFetch(path, options, freshToken);
+    }
   }
+
+  if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      emitUnauthorized();
+    }
+    const { message, title } = await readErrorPayload(response);
+    throw new ApiError(message, response.status, title);
+  }
+
   return response;
 }
 

@@ -30,6 +30,7 @@ type DriversTabProps = {
   drivers: DriverSummary[];
   loading: boolean;
   error: string;
+  canManage?: boolean;
   onRetry: () => void;
   onOpenRegister: () => void;
   onOpenEdit: (driver: DriverSummary) => void;
@@ -42,6 +43,7 @@ export function DriversTabPanel({
   drivers,
   loading,
   error,
+  canManage = true,
   onRetry,
   onOpenRegister,
   onOpenEdit,
@@ -151,16 +153,20 @@ export function DriversTabPanel({
         <div className="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
           <p className="text-sm font-medium text-slate-700">No drivers registered yet</p>
           <p className="mt-1 text-sm text-slate-500">
-            Register your fleet drivers to assign them 1-to-1 to trucks.
+            {canManage
+              ? "Register your fleet drivers to assign them 1-to-1 to trucks."
+              : "No fleet drivers have been registered yet."}
           </p>
-          <button
-            type="button"
-            onClick={onOpenRegister}
-            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            <Plus className="h-4 w-4" />
-            Register Driver
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              onClick={onOpenRegister}
+              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              <Plus className="h-4 w-4" />
+              Register Driver
+            </button>
+          )}
         </div>
       ) : visibleDrivers.length === 0 ? (
         <div className="flex min-h-40 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
@@ -238,48 +244,52 @@ export function DriversTabPanel({
                         >
                           <Eye className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenEdit(d)}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                          aria-label={`Edit ${d.driverCode}`}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        {d.currentAssignment && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleRelease(d)}
-                            className="rounded-md p-1.5 text-amber-600 hover:bg-amber-50 disabled:opacity-50"
-                            aria-label={`Release assignment for ${d.driverCode}`}
-                            title="Release truck assignment"
-                          >
-                            <Unlink className="h-4 w-4" />
-                          </button>
+                        {canManage && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenEdit(d)}
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                              aria-label={`Edit ${d.driverCode}`}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            {d.currentAssignment && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleRelease(d)}
+                                className="rounded-md p-1.5 text-amber-600 hover:bg-amber-50 disabled:opacity-50"
+                                aria-label={`Release assignment for ${d.driverCode}`}
+                                title="Release truck assignment"
+                              >
+                                <Unlink className="h-4 w-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleToggle(d)}
+                              className={`rounded-md p-1.5 disabled:opacity-50 ${
+                                d.isActive
+                                  ? "text-slate-500 hover:bg-red-50 hover:text-red-600"
+                                  : "text-emerald-600 hover:bg-emerald-50"
+                              }`}
+                              aria-label={
+                                d.isActive
+                                  ? `Deactivate ${d.driverCode}`
+                                  : `Activate ${d.driverCode}`
+                              }
+                              title={d.isActive ? "Deactivate driver" : "Activate driver"}
+                            >
+                              {d.isActive ? (
+                                <UserX className="h-4 w-4" />
+                              ) : (
+                                <UserCheck className="h-4 w-4" />
+                              )}
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleToggle(d)}
-                          className={`rounded-md p-1.5 disabled:opacity-50 ${
-                            d.isActive
-                              ? "text-slate-500 hover:bg-red-50 hover:text-red-600"
-                              : "text-emerald-600 hover:bg-emerald-50"
-                          }`}
-                          aria-label={
-                            d.isActive
-                              ? `Deactivate ${d.driverCode}`
-                              : `Activate ${d.driverCode}`
-                          }
-                          title={d.isActive ? "Deactivate driver" : "Activate driver"}
-                        >
-                          {d.isActive ? (
-                            <UserX className="h-4 w-4" />
-                          ) : (
-                            <UserCheck className="h-4 w-4" />
-                          )}
-                        </button>
                       </div>
                     </td>
                   </tr>
@@ -298,6 +308,7 @@ type AssignmentsTabProps = {
   drivers: DriverSummary[];
   history: DriverAssignmentHistoryItem[];
   loading: boolean;
+  canManage?: boolean;
   onAssign: (driverId: string, truckId: string) => Promise<void>;
   onRelease: (assignmentId: string) => Promise<void>;
 };
@@ -307,6 +318,7 @@ export function AssignmentsTabPanel({
   drivers,
   history,
   loading,
+  canManage = true,
   onAssign,
   onRelease,
 }: AssignmentsTabProps) {
@@ -349,63 +361,65 @@ export function AssignmentsTabPanel({
 
   return (
     <div className="space-y-6">
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">
-          Assign Driver to Truck (1-to-1)
-        </h2>
-        <p className="mt-1 text-xs text-slate-500">
-          Only unassigned trucks and active, unassigned drivers with non-expired licences can be paired.
-        </p>
-
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-          <select
-            value={selectedTruckId}
-            onChange={(e) => setSelectedTruckId(e.target.value)}
-            aria-label="Select unassigned truck"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-          >
-            <option value="">Select unassigned truck...</option>
-            {unassignedTrucks.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.truckCode} — {t.registrationNumber} ({t.truckType})
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={selectedDriverId}
-            onChange={(e) => setSelectedDriverId(e.target.value)}
-            aria-label="Select available driver"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-          >
-            <option value="">Select available driver...</option>
-            {availableDrivers.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.fullName} ({d.driverCode})
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            disabled={!selectedTruckId || !selectedDriverId || assigning}
-            onClick={handleAssign}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Link2 className="h-4 w-4" />
-            {assigning ? "Assigning..." : "Assign Driver"}
-          </button>
-        </div>
-
-        {error && (
-          <p
-            role="alert"
-            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
-          >
-            {error}
+      {canManage && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Assign Driver to Truck (1-to-1)
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Only unassigned trucks and active, unassigned drivers with non-expired licences can be paired.
           </p>
-        )}
-      </section>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+            <select
+              value={selectedTruckId}
+              onChange={(e) => setSelectedTruckId(e.target.value)}
+              aria-label="Select unassigned truck"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            >
+              <option value="">Select unassigned truck...</option>
+              {unassignedTrucks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.truckCode} — {t.registrationNumber} ({t.truckType})
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={selectedDriverId}
+              onChange={(e) => setSelectedDriverId(e.target.value)}
+              aria-label="Select available driver"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            >
+              <option value="">Select available driver...</option>
+              {availableDrivers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.fullName} ({d.driverCode})
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={!selectedTruckId || !selectedDriverId || assigning}
+              onClick={handleAssign}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Link2 className="h-4 w-4" />
+              {assigning ? "Assigning..." : "Assign Driver"}
+            </button>
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+            >
+              {error}
+            </p>
+          )}
+        </section>
+      )}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex items-center justify-between">
@@ -429,7 +443,9 @@ export function AssignmentsTabPanel({
           <div className="flex min-h-40 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
             <p className="text-sm font-medium text-slate-700">No assignments yet</p>
             <p className="mt-1 text-sm text-slate-500">
-              Assign a driver to a truck above to create the first record.
+              {canManage
+                ? "Assign a driver to a truck above to create the first record."
+                : "No truck-driver assignment records exist yet."}
             </p>
           </div>
         ) : (
@@ -442,7 +458,7 @@ export function AssignmentsTabPanel({
                   <th className="py-2 pr-4 font-medium">Assigned At</th>
                   <th className="py-2 pr-4 font-medium">Released At</th>
                   <th className="py-2 pr-4 font-medium">Status</th>
-                  <th className="py-2 text-right font-medium">Action</th>
+                  {canManage && <th className="py-2 text-right font-medium">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -479,21 +495,23 @@ export function AssignmentsTabPanel({
                         {item.isActive ? "Active" : "Released"}
                       </span>
                     </td>
-                    <td className="py-3 text-right">
-                      {item.isActive ? (
-                        <button
-                          type="button"
-                          disabled={releasingId === item.id}
-                          onClick={() => handleRelease(item.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                        >
-                          <Unlink className="h-3.5 w-3.5" />
-                          {releasingId === item.id ? "Releasing..." : "Release"}
-                        </button>
-                      ) : (
-                        <span className="text-xs text-slate-400">Closed</span>
-                      )}
-                    </td>
+                    {canManage && (
+                      <td className="py-3 text-right">
+                        {item.isActive ? (
+                          <button
+                            type="button"
+                            disabled={releasingId === item.id}
+                            onClick={() => handleRelease(item.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <Unlink className="h-3.5 w-3.5" />
+                            {releasingId === item.id ? "Releasing..." : "Release"}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400">Closed</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

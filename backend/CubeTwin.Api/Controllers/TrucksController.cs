@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -5,11 +6,13 @@ using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class TrucksController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
@@ -49,6 +52,8 @@ public class TrucksController : ControllerBase
 
     // POST /api/trucks
     [HttpPost]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<TruckResponse>> Create(CreateTruckRequest request)
     {
         var invalid = CheckStatus(request);
@@ -93,6 +98,8 @@ public class TrucksController : ControllerBase
 
     // PUT /api/trucks/{id}
     [HttpPut("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<TruckResponse>> Update(Guid id, UpdateTruckRequest request)
     {
         var invalid = CheckStatus(request);
@@ -228,6 +235,8 @@ public class TrucksController : ControllerBase
 
     // PUT /api/trucks/{id}/driver
     [HttpPut("{id:guid}/driver")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<TruckAssignedDriverResponse>> SetAssignedDriver(
         Guid id,
         AssignTruckDriverRequest request,
@@ -243,6 +252,8 @@ public class TrucksController : ControllerBase
 
     // DELETE /api/trucks/{id}
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<IActionResult> Delete(Guid id)
     {
         var truck = await _db.Trucks.FirstOrDefaultAsync(t => t.Id == id);

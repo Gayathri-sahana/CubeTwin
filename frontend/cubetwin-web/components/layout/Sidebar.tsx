@@ -13,30 +13,39 @@ import {
   Navigation,
   Package,
   Route,
+  ShieldCheck,
   Truck,
   Users,
   X,
   type LucideIcon,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import {
+  isAdmin,
+  isDriver,
+  isSupervisorOrAdmin,
+} from "@/lib/utils/auth-helpers";
 
 type NavItem = {
   label: string;
   icon: LucideIcon;
-  href?: string; // only modules that exist have a route
+  href: string;
+  visible: (user: ReturnType<typeof useAuth>["user"]) => boolean;
 };
 
 const navItems: NavItem[] = [
-  { label: "Overview Dashboard", icon: LayoutDashboard, href: "/" },
-  { label: "Parcel Management", icon: Package, href: "/parcels" },
-  { label: "Truck Management", icon: Truck, href: "/trucks" },
-  { label: "Driver Management", icon: Users, href: "/drivers" },
-  { label: "Conveyor Vision", icon: Camera, href: "/conveyor-vision" },
-  { label: "3D Load Planner", icon: Boxes, href: "/load-planner" },
-  { label: "Fleet & Routes", icon: Route, href: "/routes" },
-  { label: "Driver Dashboard", icon: Navigation, href: "/driver" },
-  { label: "Alerts & Operations", icon: AlertTriangle, href: "/alerts" },
-  { label: "AI Control Tower", icon: Bot, href: "/control-tower" },
-  { label: "Reports & Analytics", icon: BarChart3, href: "/reports" },
+  { label: "Overview Dashboard", icon: LayoutDashboard, href: "/", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Parcel Management", icon: Package, href: "/parcels", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Truck Management", icon: Truck, href: "/trucks", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Driver Management", icon: Users, href: "/drivers", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Conveyor Vision", icon: Camera, href: "/conveyor-vision", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "3D Load Planner", icon: Boxes, href: "/load-planner", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Fleet & Routes", icon: Route, href: "/routes", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Driver Dashboard", icon: Navigation, href: "/driver", visible: (u) => isDriver(u) || isSupervisorOrAdmin(u) },
+  { label: "Alerts & Operations", icon: AlertTriangle, href: "/alerts", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "AI Control Tower", icon: Bot, href: "/control-tower", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "Reports & Analytics", icon: BarChart3, href: "/reports", visible: (u) => Boolean(u) && !isDriver(u) },
+  { label: "User Management", icon: ShieldCheck, href: "/admin/users", visible: (u) => isAdmin(u) },
 ];
 
 type SidebarProps = {
@@ -46,6 +55,8 @@ type SidebarProps = {
 
 export default function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
+  const { user } = useAuth();
+  const visibleItems = navItems.filter((item) => item.visible(user));
 
   return (
     <>
@@ -88,44 +99,28 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="space-y-1">
-            {navItems.map(({ label, icon: Icon, href }) => {
+            {visibleItems.map(({ label, icon: Icon, href }) => {
               const isActive =
-                href !== undefined &&
-                (href === "/"
+                href === "/"
                   ? pathname === "/"
-                  : pathname === href || pathname.startsWith(`${href}/`));
+                  : pathname === href || pathname.startsWith(`${href}/`);
               return (
                 <li key={label}>
-                  {href ? (
-                    <Link
-                      href={href}
-                      onClick={onClose}
-                      aria-current={isActive ? "page" : undefined}
-                      className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
-                        isActive
-                          ? "bg-slate-800 text-white"
-                          : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
-                      }`}
-                    >
-                      <Icon
-                        className={`h-5 w-5 ${isActive ? "text-blue-400" : ""}`}
-                      />
-                      {label}
-                    </Link>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      aria-disabled="true"
-                      className="flex w-full cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-500"
-                    >
-                      <Icon className="h-5 w-5 shrink-0" />
-                      <span className="flex-1">{label}</span>
-                      <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-medium text-slate-400">
-                        Coming Soon
-                      </span>
-                    </button>
-                  )}
+                  <Link
+                    href={href}
+                    onClick={onClose}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
+                      isActive
+                        ? "bg-slate-800 text-white"
+                        : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-5 w-5 ${isActive ? "text-blue-400" : ""}`}
+                    />
+                    {label}
+                  </Link>
                 </li>
               );
             })}

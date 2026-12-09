@@ -1,11 +1,14 @@
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/load-plans")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class LoadPlansController : ControllerBase
 {
     private readonly ILoadPlanService _loadPlans;
@@ -17,6 +20,7 @@ public class LoadPlansController : ControllerBase
 
     // POST /api/load-plans/generate
     [HttpPost("generate")]
+    [ValidateCsrf]
     public async Task<ActionResult<LoadPlanResponse>> Generate(GenerateLoadPlanRequest request, CancellationToken ct)
     {
         try
@@ -61,6 +65,8 @@ public class LoadPlansController : ControllerBase
 
     // POST /api/load-plans/{id}/confirm
     [HttpPost("{id:guid}/confirm")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<LoadPlanResponse>> Confirm(Guid id, CancellationToken ct)
     {
         try
@@ -79,6 +85,8 @@ public class LoadPlansController : ControllerBase
 
     // DELETE /api/load-plans/{id}
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         try

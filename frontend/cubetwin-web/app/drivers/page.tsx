@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   CircleCheck,
+  Eye,
   Link2,
   Plus,
   UserCheck,
@@ -11,6 +12,8 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import {
   activateDriver,
   assignDriverToTruck,
@@ -41,6 +44,9 @@ function errorText(error: unknown, fallback: string) {
 }
 
 export default function DriversPage() {
+  const { user } = useAuth();
+  const canManageDrivers = isSupervisorOrAdmin(user);
+
   const [activeTab, setActiveTab] = useState<"drivers" | "assignments">("drivers");
 
   const [drivers, setDrivers] = useState<DriverSummary[]>([]);
@@ -170,6 +176,7 @@ export default function DriversPage() {
   }
 
   function openRegister() {
+    if (!canManageDrivers) return;
     setEditingDriver(null);
     setDriverFormOpen(true);
   }
@@ -207,14 +214,24 @@ export default function DriversPage() {
             Manage driver profiles, licence details, availability and 1-to-1 truck assignments.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openRegister}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" />
-          Register Driver
-        </button>
+        {canManageDrivers ? (
+          <button
+            type="button"
+            onClick={openRegister}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" />
+            Register Driver
+          </button>
+        ) : (
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600"
+            title="Supervisors and Administrators can register, edit, or assign drivers."
+          >
+            <Eye className="h-3.5 w-3.5 text-slate-500" />
+            View only
+          </span>
+        )}
       </section>
 
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
@@ -256,12 +273,14 @@ export default function DriversPage() {
           drivers={drivers}
           loading={driversLoading}
           error={driversError}
+          canManage={canManageDrivers}
           onRetry={() => {
             setDriversLoading(true);
             loadDrivers();
           }}
           onOpenRegister={openRegister}
           onOpenEdit={(d) => {
+            if (!canManageDrivers) return;
             setEditingDriver(d);
             setDriverFormOpen(true);
           }}
@@ -275,12 +294,13 @@ export default function DriversPage() {
           drivers={drivers}
           history={assignmentHistory}
           loading={historyLoading}
+          canManage={canManageDrivers}
           onAssign={handleAssignDriver}
           onRelease={handleReleaseAssignment}
         />
       )}
 
-      {driverFormOpen && (
+      {canManageDrivers && driverFormOpen && (
         <DriverFormModal
           key={editingDriver?.id ?? "new-driver"}
           driver={editingDriver}
@@ -297,6 +317,7 @@ export default function DriversPage() {
         <DriverDetailModal
           key={viewingDriverId}
           driverId={viewingDriverId}
+          canManage={canManageDrivers}
           onClose={() => setViewingDriverId(null)}
           onReleaseAssignment={handleReleaseAssignment}
         />

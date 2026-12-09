@@ -1,11 +1,14 @@
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/reports")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class ReportsController : ControllerBase
 {
     private readonly IReportAnalyticsService _reports;
@@ -51,6 +54,7 @@ public class ReportsController : ControllerBase
 
     // GET /api/reports/fleet-utilization?from=&to=
     [HttpGet("fleet-utilization")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
     public async Task<ActionResult<FleetUtilizationResponse>> GetFleetUtilization(
         [FromQuery] DateTime? from = null,
         [FromQuery] DateTime? to = null,
@@ -68,6 +72,7 @@ public class ReportsController : ControllerBase
 
     // GET /api/reports/vision-alerts?from=&to=
     [HttpGet("vision-alerts")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
     public async Task<ActionResult<VisionAlertsAnalyticsResponse>> GetVisionAlerts(
         [FromQuery] DateTime? from = null,
         [FromQuery] DateTime? to = null,
@@ -85,6 +90,7 @@ public class ReportsController : ControllerBase
 
     // GET /api/reports/export?type=parcels&format=csv&from=&to=
     [HttpGet("export")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
     public async Task<IActionResult> Export(
         [FromQuery] string type = "",
         [FromQuery] string format = "csv",

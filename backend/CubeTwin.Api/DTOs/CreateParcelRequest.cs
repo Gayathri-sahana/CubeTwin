@@ -6,7 +6,7 @@ namespace CubeTwin.Api.DTOs;
 // Request body for POST /api/parcels
 public class CreateParcelRequest
 {
-    [Required, StringLength(50)]
+    [Required, StringLength(50), NoControlCharacters]
     public string TrackingNumber { get; set; } = string.Empty;
 
     [Required, StringLength(200)]

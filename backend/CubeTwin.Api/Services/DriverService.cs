@@ -1,6 +1,8 @@
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Models.Auth;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -10,10 +12,12 @@ namespace CubeTwin.Api.Services;
 public sealed class DriverService : IDriverService
 {
     private readonly CubeTwinDbContext _db;
+    private readonly UserManager<ApplicationUser>? _users;
 
-    public DriverService(CubeTwinDbContext db)
+    public DriverService(CubeTwinDbContext db, UserManager<ApplicationUser>? users = null)
     {
         _db = db;
+        _users = users;
     }
 
     public async Task<IReadOnlyList<DriverSummaryResponse>> GetAllAsync(
@@ -255,6 +259,21 @@ public sealed class DriverService : IDriverService
         Guid id,
         CancellationToken cancellationToken = default)
     {
+        var ownsTransaction = _db.Database.IsRelational() && _db.Database.CurrentTransaction is null;
+        await using var transaction = ownsTransaction
+            ? await _db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (_db.Database.IsRelational())
+        {
+            // Lock the driver row before checking active assignments to serialize with
+            // AssignAsync and SetTruckDriverAsync (both acquire drivers before trucks).
+            await _db.Database.ExecuteSqlRawAsync(
+                "SELECT 1 FROM drivers WHERE \"Id\" = {0} FOR UPDATE",
+                new object[] { id },
+                cancellationToken);
+        }
+
         var driver = await _db.Drivers.FirstOrDefaultAsync(d => d.Id == id, cancellationToken);
         if (driver is null)
         {
@@ -279,7 +298,36 @@ public sealed class DriverService : IDriverService
             driver.IsActive = false;
             driver.UpdatedAtUtc = DateTime.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
+
+            // Rotate the linked login account's SecurityStamp (if one exists) so active sessions
+            // are invalidated immediately. Do not delete the account or touch unrelated users.
+            var linkedUser = await _db.Users
+                .FirstOrDefaultAsync(u => u.DriverId == id, cancellationToken);
+
+            if (linkedUser is not null)
+            {
+                if (_users is not null)
+                {
+                    var stampResult = await _users.UpdateSecurityStampAsync(linkedUser);
+                    if (!stampResult.Succeeded)
+                    {
+                        return DriverServiceResult<DriverSummaryResponse>.Fail(Problem(
+                            StatusCodes.Status500InternalServerError,
+                            "Driver deactivation failed",
+                            "Could not invalidate the linked login session. Driver deactivation was rolled back."));
+                    }
+                }
+                else
+                {
+                    linkedUser.SecurityStamp = Guid.NewGuid().ToString("N");
+                    linkedUser.ConcurrencyStamp = Guid.NewGuid().ToString();
+                    await _db.SaveChangesAsync(cancellationToken);
+                }
+            }
         }
+
+        if (transaction is not null)
+            await transaction.CommitAsync(cancellationToken);
 
         return DriverServiceResult<DriverSummaryResponse>.Ok(ToSummary(driver, null));
     }
@@ -422,10 +470,8 @@ public sealed class DriverService : IDriverService
 
         if (_db.Database.IsRelational())
         {
-            await _db.Database.ExecuteSqlRawAsync(
-                "SELECT 1 FROM trucks WHERE \"Id\" = {0} FOR UPDATE",
-                new object[] { truckId },
-                cancellationToken);
+            // Acquire row locks in the same canonical order as AssignAsync (drivers -> trucks)
+            // to prevent AB-BA deadlocks under concurrent assignment operations.
             if (driverId.HasValue)
             {
                 await _db.Database.ExecuteSqlRawAsync(
@@ -433,6 +479,10 @@ public sealed class DriverService : IDriverService
                     new object[] { driverId.Value },
                     cancellationToken);
             }
+            await _db.Database.ExecuteSqlRawAsync(
+                "SELECT 1 FROM trucks WHERE \"Id\" = {0} FOR UPDATE",
+                new object[] { truckId },
+                cancellationToken);
         }
 
         var truck = await _db.Trucks.FirstOrDefaultAsync(t => t.Id == truckId, cancellationToken);

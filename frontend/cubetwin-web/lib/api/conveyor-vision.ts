@@ -1,4 +1,4 @@
-import { ApiError, request } from "@/lib/api/parcels";
+import { request } from "@/lib/api/parcels";
 import type { Parcel } from "@/lib/types/parcel";
 import type {
   ConveyorVisionDashboard,
@@ -10,9 +10,6 @@ import type {
   UpdateEstimatedDimensionsInput,
   VerifyParcelMeasurementsInput,
 } from "@/lib/types/conveyor-vision";
-
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:5113";
 
 export async function getConveyorVisionDashboard(): Promise<ConveyorVisionDashboard> {
   const response = await request("/api/conveyor-vision/dashboard");
@@ -62,32 +59,12 @@ export async function registerManualParcel(
 }
 
 export async function uploadParcelImage(formData: FormData): Promise<ConveyorVisionParcel> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}/api/conveyor-vision/parcels/upload`, {
-      method: "POST",
-      body: formData,
-      cache: "no-store",
-    });
-  } catch {
-    throw new ApiError(
-      "Cannot reach the CubeTwin API. Make sure the backend is running.",
-      0,
-    );
-  }
-
-  if (!response.ok) {
-    let message = `Image upload failed (${response.status}).`;
-    try {
-      const body = await response.json();
-      if (body?.detail) message = body.detail;
-      else if (body?.title) message = body.title;
-    } catch {
-      // ignore non-JSON error
-    }
-    throw new ApiError(message, response.status);
-  }
-
+  // request() uses relative same-origin path, preserves FormData multipart boundary,
+  // attaches X-CSRF-TOKEN, and includes same-origin cookies automatically.
+  const response = await request("/api/conveyor-vision/parcels/upload", {
+    method: "POST",
+    body: formData,
+  });
   return response.json();
 }
 
@@ -125,5 +102,5 @@ export async function verifyParcelMeasurements(
 }
 
 export function getParcelImageUrl(id: string): string {
-  return `${API_BASE_URL}/api/conveyor-vision/parcels/${id}/image`;
+  return `/api/conveyor-vision/parcels/${id}/image`;
 }

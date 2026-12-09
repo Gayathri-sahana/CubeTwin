@@ -14,7 +14,7 @@ public class ManualParcelRegistrationRequest
     [StringLength(500)]
     public string? Description { get; set; }
 
-    [StringLength(50)]
+    [StringLength(50), NoControlCharacters]
     public string? TrackingNumber { get; set; }
 
     [StringLength(200)]

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
+using CubeTwin.Api.Hubs;
 using CubeTwin.Api.Models;
 
 namespace CubeTwin.Api.Services;
@@ -10,19 +11,32 @@ namespace CubeTwin.Api.Services;
 public class AlertService : IAlertService
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IControlTowerNotificationService? _notifications;
 
-    public AlertService(CubeTwinDbContext db)
+    public AlertService(CubeTwinDbContext db, IControlTowerNotificationService? notifications = null)
     {
         _db = db;
+        _notifications = notifications;
     }
 
+    public Task<PagedResponse<AlertSummaryItemResponse>> GetAlertsAsync(
+        AlertQueryParameters query, CancellationToken ct = default) =>
+        GetAlertsAsync(query, excludeAdminOnly: false, ct);
+
     public async Task<PagedResponse<AlertSummaryItemResponse>> GetAlertsAsync(
-        AlertQueryParameters query, CancellationToken ct = default)
+        AlertQueryParameters query, bool excludeAdminOnly, CancellationToken ct = default)
     {
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 100);
 
         var q = _db.Alerts.AsNoTracking().AsQueryable();
+
+        if (excludeAdminOnly)
+        {
+            q = q.Where(a =>
+                !a.RoleRecipients.Any(r => r.Role == UserRole.SystemAdministrator) ||
+                a.RoleRecipients.Any(r => r.Role != UserRole.SystemAdministrator));
+        }
 
         if (query.Category.HasValue) q = q.Where(a => a.Category == query.Category.Value);
         if (query.AlertType.HasValue) q = q.Where(a => a.AlertType == query.AlertType.Value);
@@ -104,19 +118,35 @@ public class AlertService : IAlertService
         };
     }
 
+    public Task<AlertServiceResult<AlertDetailResponse>> GetAlertByIdAsync(
+        Guid id, CancellationToken ct = default) =>
+        GetAlertByIdAsync(id, excludeAdminOnly: false, ct);
+
     public async Task<AlertServiceResult<AlertDetailResponse>> GetAlertByIdAsync(
-        Guid id, CancellationToken ct = default)
+        Guid id, bool excludeAdminOnly, CancellationToken ct = default)
     {
         var detail = await ProjectDetailAsync(id, ct);
         if (detail is null)
             return AlertServiceResult<AlertDetailResponse>.NotFound("Alert not found", $"No alert exists with id '{id}'.");
 
+        if (excludeAdminOnly && IsAdminOnlyRecipients(detail.RecipientRoles))
+            return AlertServiceResult<AlertDetailResponse>.Forbidden("Access denied", "Operators cannot access SystemAdministrator-only alerts.");
+
         return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
-    public async Task<AlertSummaryResponse> GetSummaryAsync(UserRole? role = null, CancellationToken ct = default)
+    public Task<AlertSummaryResponse> GetSummaryAsync(UserRole? role = null, CancellationToken ct = default) =>
+        GetSummaryAsync(role, excludeAdminOnly: false, ct);
+
+    public async Task<AlertSummaryResponse> GetSummaryAsync(UserRole? role, bool excludeAdminOnly, CancellationToken ct = default)
     {
         var q = _db.Alerts.AsNoTracking().AsQueryable();
+        if (excludeAdminOnly)
+        {
+            q = q.Where(a =>
+                !a.RoleRecipients.Any(r => r.Role == UserRole.SystemAdministrator) ||
+                a.RoleRecipients.Any(r => r.Role != UserRole.SystemAdministrator));
+        }
         if (role.HasValue)
         {
             var r = role.Value;
@@ -165,6 +195,10 @@ public class AlertService : IAlertService
         if (request.RecipientRoles is not null && request.RecipientRoles.Any(r => !Enum.IsDefined(r)))
             return AlertServiceResult<AlertDetailResponse>.Validation(nameof(request.RecipientRoles),
                 "One or more recipient roles are invalid.");
+
+        if (request.RecipientRoles is not null && request.RecipientRoles.Any(r => !IsActiveAlertRole(r)))
+            return AlertServiceResult<AlertDetailResponse>.Validation(nameof(request.RecipientRoles),
+                "Legacy roles (Dispatcher, ManagementViewer) cannot be targeted for alerts. Use SystemAdministrator, OperationsSupervisor, WarehouseOperator, or DeliveryDriver.");
 
         // Validate optional operational references and capture historical snapshots.
         string? parcelSnapshot = null;
@@ -263,6 +297,25 @@ public class AlertService : IAlertService
             CreatedByUserId = request.ActorUserId
         };
 
+        Guid? driverRecipientUserId = null;
+        if (recipients.Contains(UserRole.DeliveryDriver))
+        {
+            var resolvedDriver = await ResolveDriverRecipientForAlertAsync(
+                explicitUserId: null,
+                request.TruckId,
+                request.RouteId,
+                request.RouteStopId,
+                request.ParcelId,
+                ct);
+            if (resolvedDriver is null)
+            {
+                return AlertServiceResult<AlertDetailResponse>.Validation(
+                    nameof(request.RecipientRoles),
+                    "Cannot notify DeliveryDriver because no active driver account could be resolved from the alert's truck, route, stop, or parcel.");
+            }
+            driverRecipientUserId = resolvedDriver.UserId;
+        }
+
         var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
@@ -287,6 +340,7 @@ public class AlertService : IAlertService
                 Id = Guid.NewGuid(),
                 AlertId = alertId,
                 RecipientRole = role,
+                RecipientUserId = role == UserRole.DeliveryDriver ? driverRecipientUserId : null,
                 Title = alert.Title,
                 Message = alert.Message,
                 IsRead = false,
@@ -358,6 +412,16 @@ public class AlertService : IAlertService
         }
 
         var createdDetail = (await ProjectDetailAsync(alertId, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                "AlertCreated",
+                createdDetail.Id,
+                createdDetail.AlertCode,
+                createdDetail.RecipientRoles,
+                $"Alert {createdDetail.AlertCode} created.",
+                ct);
+        }
         return AlertServiceResult<AlertDetailResponse>.Created(createdDetail);
     }
 
@@ -595,6 +659,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
+        var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.Acknowledged;
@@ -621,7 +686,18 @@ public class AlertService : IAlertService
         if (transaction is not null)
             await transaction.CommitAsync(ct);
 
-        return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
+        var detail = (await ProjectDetailAsync(id, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                "AlertAcknowledged",
+                detail.Id,
+                detail.AlertCode,
+                detail.RecipientRoles,
+                $"Alert {detail.AlertCode} acknowledged.",
+                ct);
+        }
+        return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
     public Task<AlertServiceResult<AlertDetailResponse>> AssignAsync(
@@ -638,6 +714,10 @@ public class AlertService : IAlertService
         if (request.AssignedToRole is null || !Enum.IsDefined(request.AssignedToRole.Value))
             return AlertServiceResult<AlertDetailResponse>.Validation(nameof(request.AssignedToRole),
                 "AssignedToRole must be a valid UserRole.");
+
+        if (!IsActiveAlertRole(request.AssignedToRole.Value))
+            return AlertServiceResult<AlertDetailResponse>.Validation(nameof(request.AssignedToRole),
+                "Legacy roles (Dispatcher, ManagementViewer) cannot be assigned alerts. Use SystemAdministrator, OperationsSupervisor, WarehouseOperator, or DeliveryDriver.");
 
         var actorError = ValidateOptionalRole(request.ActorRole, nameof(request.ActorRole));
         if (actorError is not null) return actorError;
@@ -672,12 +752,34 @@ public class AlertService : IAlertService
             ? AlertStatus.InProgress
             : AlertStatus.Assigned;
 
+        var resolvedTargetUserId = request.AssignedToUserId;
+        var resolvedTargetDisplayName = TrimOrNull(request.AssignedToDisplayName);
+        if (targetRole == UserRole.DeliveryDriver)
+        {
+            var resolvedDriver = await ResolveDriverRecipientForAlertAsync(
+                request.AssignedToUserId,
+                alert.TruckId,
+                alert.RouteId,
+                alert.RouteStopId,
+                alert.ParcelId,
+                ct);
+            if (resolvedDriver is null)
+            {
+                return AlertServiceResult<AlertDetailResponse>.Validation(
+                    nameof(request.AssignedToUserId),
+                    "Cannot assign alert to DeliveryDriver because no active driver account could be resolved. Link the alert to a truck or route with an active driver account, or specify a valid driver user.");
+            }
+            resolvedTargetUserId = resolvedDriver.UserId;
+            resolvedTargetDisplayName ??= resolvedDriver.DisplayName;
+        }
+
+        var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = toStatus;
         alert.AssignedToRole = targetRole;
-        alert.AssignedToUserId = request.AssignedToUserId;
-        alert.AssignedToDisplayName = TrimOrNull(request.AssignedToDisplayName);
+        alert.AssignedToUserId = resolvedTargetUserId;
+        alert.AssignedToDisplayName = resolvedTargetDisplayName;
         alert.UpdatedAt = now;
 
         if (!alert.RoleRecipients.Any(r => r.Role == targetRole))
@@ -696,7 +798,7 @@ public class AlertService : IAlertService
             Id = Guid.NewGuid(),
             AlertId = alert.Id,
             RecipientRole = targetRole,
-            RecipientUserId = request.AssignedToUserId,
+            RecipientUserId = resolvedTargetUserId,
             Title = $"{(isReassign ? "Reassigned" : "Assigned")}: {alert.Title}",
             Message = alert.Message,
             IsRead = false,
@@ -714,7 +816,7 @@ public class AlertService : IAlertService
             ActorUserId = request.ActorUserId,
             ActorDisplayName = TrimOrNull(request.ActorDisplayName),
             TargetRole = targetRole,
-            TargetUserId = request.AssignedToUserId,
+            TargetUserId = resolvedTargetUserId,
             Notes = TrimOrNull(request.Notes),
             CreatedAt = now
         });
@@ -723,7 +825,18 @@ public class AlertService : IAlertService
         if (transaction is not null)
             await transaction.CommitAsync(ct);
 
-        return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
+        var detail = (await ProjectDetailAsync(id, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                isReassign ? "AlertReassigned" : "AlertAssigned",
+                detail.Id,
+                detail.AlertCode,
+                detail.RecipientRoles,
+                $"Alert {detail.AlertCode} {(isReassign ? "reassigned" : "assigned")}.",
+                ct);
+        }
+        return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
     public async Task<AlertServiceResult<AlertDetailResponse>> StartAsync(
@@ -744,6 +857,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
+        var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.InProgress;
@@ -768,7 +882,18 @@ public class AlertService : IAlertService
         if (transaction is not null)
             await transaction.CommitAsync(ct);
 
-        return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
+        var detail = (await ProjectDetailAsync(id, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                "AlertStarted",
+                detail.Id,
+                detail.AlertCode,
+                detail.RecipientRoles,
+                $"Alert {detail.AlertCode} started.",
+                ct);
+        }
+        return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
     public async Task<AlertServiceResult<AlertDetailResponse>> ResolveAsync(
@@ -794,6 +919,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
+        var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.Resolved;
@@ -821,7 +947,18 @@ public class AlertService : IAlertService
         if (transaction is not null)
             await transaction.CommitAsync(ct);
 
-        return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
+        var detail = (await ProjectDetailAsync(id, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                "AlertResolved",
+                detail.Id,
+                detail.AlertCode,
+                detail.RecipientRoles,
+                $"Alert {detail.AlertCode} resolved.",
+                ct);
+        }
+        return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
     public async Task<AlertServiceResult<AlertDetailResponse>> DismissAsync(
@@ -847,6 +984,7 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var fromStatus = alert.Status;
 
+        var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.Status = AlertStatus.Dismissed;
@@ -874,7 +1012,18 @@ public class AlertService : IAlertService
         if (transaction is not null)
             await transaction.CommitAsync(ct);
 
-        return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
+        var detail = (await ProjectDetailAsync(id, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                "AlertDismissed",
+                detail.Id,
+                detail.AlertCode,
+                detail.RecipientRoles,
+                $"Alert {detail.AlertCode} dismissed.",
+                ct);
+        }
+        return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
     public async Task<AlertServiceResult<AlertDetailResponse>> EscalateAsync(
@@ -885,6 +1034,10 @@ public class AlertService : IAlertService
 
         var targetError = ValidateOptionalRole(request.EscalateToRole, nameof(request.EscalateToRole));
         if (targetError is not null) return targetError;
+
+        if (request.EscalateToRole.HasValue && !IsActiveAlertRole(request.EscalateToRole.Value))
+            return AlertServiceResult<AlertDetailResponse>.Validation(nameof(request.EscalateToRole),
+                "Legacy roles (Dispatcher, ManagementViewer) cannot be escalated alerts. Use SystemAdministrator, OperationsSupervisor, WarehouseOperator, or DeliveryDriver.");
 
         var alert = await _db.Alerts
             .Include(a => a.RoleRecipients)
@@ -900,6 +1053,26 @@ public class AlertService : IAlertService
         var now = DateTimeOffset.UtcNow;
         var targetRole = request.EscalateToRole ?? UserRole.OperationsSupervisor;
 
+        Guid? escalatedTargetUserId = null;
+        if (targetRole == UserRole.DeliveryDriver)
+        {
+            var resolvedDriver = await ResolveDriverRecipientForAlertAsync(
+                alert.AssignedToRole == UserRole.DeliveryDriver ? alert.AssignedToUserId : null,
+                alert.TruckId,
+                alert.RouteId,
+                alert.RouteStopId,
+                alert.ParcelId,
+                ct);
+            if (resolvedDriver is null)
+            {
+                return AlertServiceResult<AlertDetailResponse>.Validation(
+                    nameof(request.EscalateToRole),
+                    "Cannot escalate alert to DeliveryDriver because no active driver account could be resolved for this alert.");
+            }
+            escalatedTargetUserId = resolvedDriver.UserId;
+        }
+
+        var ownsTransaction = _db.Database.CurrentTransaction is null;
         await using var transaction = await BeginOwnedTransactionIfRelationalAsync(ct);
 
         alert.EscalationLevel++;
@@ -922,6 +1095,7 @@ public class AlertService : IAlertService
             Id = Guid.NewGuid(),
             AlertId = alert.Id,
             RecipientRole = targetRole,
+            RecipientUserId = escalatedTargetUserId,
             Title = $"Escalated (L{alert.EscalationLevel}): {alert.Title}",
             Message = alert.Message,
             IsRead = false,
@@ -939,6 +1113,7 @@ public class AlertService : IAlertService
             ActorUserId = request.ActorUserId,
             ActorDisplayName = TrimOrNull(request.ActorDisplayName),
             TargetRole = targetRole,
+            TargetUserId = escalatedTargetUserId,
             Notes = TrimOrNull(request.Notes) ?? $"Escalated to level {alert.EscalationLevel}.",
             CreatedAt = now
         });
@@ -947,16 +1122,43 @@ public class AlertService : IAlertService
         if (transaction is not null)
             await transaction.CommitAsync(ct);
 
-        return AlertServiceResult<AlertDetailResponse>.Ok((await ProjectDetailAsync(id, ct))!);
+        var detail = (await ProjectDetailAsync(id, ct))!;
+        if (ownsTransaction)
+        {
+            await PublishAlertEventAsync(
+                "AlertEscalated",
+                detail.Id,
+                detail.AlertCode,
+                detail.RecipientRoles,
+                $"Alert {detail.AlertCode} escalated to level {detail.EscalationLevel}.",
+                ct);
+        }
+        return AlertServiceResult<AlertDetailResponse>.Ok(detail);
     }
 
+    public Task<AlertServiceResult<List<AlertActivityHistoryResponse>>> GetHistoryAsync(
+        Guid alertId, CancellationToken ct = default) =>
+        GetHistoryAsync(alertId, excludeAdminOnly: false, ct);
+
     public async Task<AlertServiceResult<List<AlertActivityHistoryResponse>>> GetHistoryAsync(
-        Guid alertId, CancellationToken ct = default)
+        Guid alertId, bool excludeAdminOnly, CancellationToken ct = default)
     {
-        var exists = await _db.Alerts.AsNoTracking().AnyAsync(a => a.Id == alertId, ct);
-        if (!exists)
+        var alertInfo = await _db.Alerts
+            .AsNoTracking()
+            .Where(a => a.Id == alertId)
+            .Select(a => new
+            {
+                a.Id,
+                Roles = a.RoleRecipients.Select(r => r.Role).ToList()
+            })
+            .FirstOrDefaultAsync(ct);
+        if (alertInfo is null)
             return AlertServiceResult<List<AlertActivityHistoryResponse>>.NotFound(
                 "Alert not found", $"No alert exists with id '{alertId}'.");
+
+        if (excludeAdminOnly && IsAdminOnlyRecipients(alertInfo.Roles))
+            return AlertServiceResult<List<AlertActivityHistoryResponse>>.Forbidden(
+                "Access denied", "Operators cannot access history for SystemAdministrator-only alerts.");
 
         var history = await _db.AlertActivityHistory
             .AsNoTracking()
@@ -1101,7 +1303,378 @@ public class AlertService : IAlertService
         };
     }
 
+    public async Task<PagedResponse<AlertNotificationResponse>> GetNotificationsForUserAsync(
+        NotificationAccessScope scope,
+        NotificationQueryParameters query,
+        CancellationToken ct = default)
+    {
+        var page = Math.Max(1, query.Page);
+        var pageSize = Math.Clamp(query.PageSize, 1, 100);
+
+        var visible = BuildVisibleNotificationsQuery(scope);
+        var readByNotificationId = await _db.AlertNotificationReads
+            .AsNoTracking()
+            .Where(r => r.UserId == scope.UserId)
+            .ToDictionaryAsync(r => r.AlertNotificationId, r => r.ReadAt, ct);
+
+        if (query.UnreadOnly == true)
+        {
+            var readIds = readByNotificationId.Keys.ToList();
+            if (readIds.Count > 0)
+                visible = visible.Where(n => !readIds.Contains(n.Id));
+        }
+
+        var totalCount = await visible.CountAsync(ct);
+
+        var rawItems = await visible
+            .OrderByDescending(n => n.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(n => new
+            {
+                n.Id,
+                n.AlertId,
+                n.Alert.AlertCode,
+                n.Alert.Severity,
+                n.Alert.Status,
+                n.RecipientRole,
+                n.RecipientUserId,
+                n.Title,
+                n.Message,
+                n.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        var items = rawItems.Select(n =>
+        {
+            var hasRead = readByNotificationId.TryGetValue(n.Id, out var readAt);
+            return new AlertNotificationResponse
+            {
+                Id = n.Id,
+                AlertId = n.AlertId,
+                AlertCode = n.AlertCode,
+                AlertSeverity = n.Severity,
+                AlertStatus = n.Status,
+                RecipientRole = n.RecipientRole,
+                RecipientUserId = n.RecipientUserId,
+                Title = n.Title,
+                Message = n.Message,
+                IsRead = hasRead,
+                CreatedAt = n.CreatedAt,
+                ReadAt = hasRead ? readAt : null
+            };
+        }).ToList();
+
+        return new PagedResponse<AlertNotificationResponse>
+        {
+            Items = items,
+            Page = page,
+            PageSize = pageSize,
+            TotalCount = totalCount
+        };
+    }
+
+    public async Task<UnreadCountResponse> GetUnreadCountForUserAsync(
+        NotificationAccessScope scope,
+        CancellationToken ct = default)
+    {
+        var visible = BuildVisibleNotificationsQuery(scope);
+        var unreadCount = await visible
+            .Where(n => !_db.AlertNotificationReads.Any(r => r.AlertNotificationId == n.Id && r.UserId == scope.UserId))
+            .CountAsync(ct);
+
+        return new UnreadCountResponse
+        {
+            Role = scope.RequestedRole,
+            UnreadCount = unreadCount
+        };
+    }
+
+    public async Task<AlertServiceResult<AlertNotificationResponse>> MarkNotificationReadForUserAsync(
+        Guid id,
+        NotificationAccessScope scope,
+        CancellationToken ct = default)
+    {
+        var notification = await _db.AlertNotifications
+            .AsNoTracking()
+            .Include(n => n.Alert)
+            .FirstOrDefaultAsync(n => n.Id == id, ct);
+
+        if (notification is null)
+        {
+            return AlertServiceResult<AlertNotificationResponse>.NotFound(
+                "Notification not found", $"No notification exists with id '{id}'.");
+        }
+
+        if (!scope.AllowedRoles.Contains(notification.RecipientRole))
+        {
+            return AlertServiceResult<AlertNotificationResponse>.Forbidden(
+                "Access denied", "You do not have permission to access notifications for this role.");
+        }
+
+        if (scope.RequireExplicitUserMatch)
+        {
+            if (!notification.RecipientUserId.HasValue || notification.RecipientUserId.Value != scope.UserId)
+            {
+                return AlertServiceResult<AlertNotificationResponse>.Forbidden(
+                    "Access denied", "You do not have permission to mark this notification as read.");
+            }
+        }
+        else if (notification.RecipientUserId.HasValue && notification.RecipientUserId.Value != scope.UserId)
+        {
+            return AlertServiceResult<AlertNotificationResponse>.Forbidden(
+                "Access denied", "You do not have permission to mark another user's notification as read.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+
+        if (_db.Database.IsNpgsql())
+        {
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $@"INSERT INTO alert_notification_reads (""AlertNotificationId"", ""UserId"", ""ReadAt"")
+                   VALUES ({notification.Id}, {scope.UserId}, {now})
+                   ON CONFLICT (""AlertNotificationId"", ""UserId"") DO NOTHING",
+                ct);
+        }
+        else
+        {
+            var exists = await _db.AlertNotificationReads
+                .AnyAsync(r => r.AlertNotificationId == notification.Id && r.UserId == scope.UserId, ct);
+            if (!exists)
+            {
+                _db.AlertNotificationReads.Add(new AlertNotificationRead
+                {
+                    AlertNotificationId = notification.Id,
+                    UserId = scope.UserId,
+                    ReadAt = now
+                });
+                await _db.SaveChangesAsync(ct);
+            }
+        }
+
+        var readRecord = await _db.AlertNotificationReads
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => r.AlertNotificationId == notification.Id && r.UserId == scope.UserId, ct);
+
+        return AlertServiceResult<AlertNotificationResponse>.Ok(new AlertNotificationResponse
+        {
+            Id = notification.Id,
+            AlertId = notification.AlertId,
+            AlertCode = notification.Alert.AlertCode,
+            AlertSeverity = notification.Alert.Severity,
+            AlertStatus = notification.Alert.Status,
+            RecipientRole = notification.RecipientRole,
+            RecipientUserId = notification.RecipientUserId,
+            Title = notification.Title,
+            Message = notification.Message,
+            IsRead = true,
+            CreatedAt = notification.CreatedAt,
+            ReadAt = readRecord?.ReadAt ?? now
+        });
+    }
+
+    public async Task<MarkAllReadResponse> MarkAllNotificationsReadForUserAsync(
+        NotificationAccessScope scope,
+        CancellationToken ct = default)
+    {
+        var visible = BuildVisibleNotificationsQuery(scope);
+        var unreadIds = await visible
+            .Where(n => !_db.AlertNotificationReads.Any(r => r.AlertNotificationId == n.Id && r.UserId == scope.UserId))
+            .Select(n => n.Id)
+            .ToListAsync(ct);
+
+        if (unreadIds.Count == 0)
+        {
+            return new MarkAllReadResponse
+            {
+                Role = scope.RequestedRole,
+                UpdatedCount = 0
+            };
+        }
+
+        var now = DateTimeOffset.UtcNow;
+
+        if (_db.Database.IsNpgsql())
+        {
+            var inserted = 0;
+            foreach (var notificationId in unreadIds)
+            {
+                inserted += await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $@"INSERT INTO alert_notification_reads (""AlertNotificationId"", ""UserId"", ""ReadAt"")
+                       VALUES ({notificationId}, {scope.UserId}, {now})
+                       ON CONFLICT (""AlertNotificationId"", ""UserId"") DO NOTHING",
+                    ct);
+            }
+
+            return new MarkAllReadResponse
+            {
+                Role = scope.RequestedRole,
+                UpdatedCount = inserted
+            };
+        }
+
+        foreach (var notificationId in unreadIds)
+        {
+            _db.AlertNotificationReads.Add(new AlertNotificationRead
+            {
+                AlertNotificationId = notificationId,
+                UserId = scope.UserId,
+                ReadAt = now
+            });
+        }
+        await _db.SaveChangesAsync(ct);
+
+        return new MarkAllReadResponse
+        {
+            Role = scope.RequestedRole,
+            UpdatedCount = unreadIds.Count
+        };
+    }
+
+    private IQueryable<AlertNotification> BuildVisibleNotificationsQuery(NotificationAccessScope scope)
+    {
+        var allowed = scope.AllowedRoles.ToList();
+        var q = _db.AlertNotifications
+            .AsNoTracking()
+            .Where(n => allowed.Contains(n.RecipientRole) &&
+                        (scope.RequireExplicitUserMatch
+                            ? n.RecipientUserId == scope.UserId
+                            : (n.RecipientUserId == null || n.RecipientUserId == scope.UserId)));
+
+        if (scope.RequestedRole.HasValue)
+            q = q.Where(n => n.RecipientRole == scope.RequestedRole.Value);
+
+        return q;
+    }
+
+    private sealed record ResolvedDriverRecipient(Guid UserId, string? DisplayName);
+
+    private async Task<ResolvedDriverRecipient?> ResolveDriverRecipientForAlertAsync(
+        Guid? explicitUserId,
+        Guid? truckId,
+        Guid? routeId,
+        Guid? routeStopId,
+        Guid? parcelId,
+        CancellationToken ct)
+    {
+        if (explicitUserId.HasValue)
+        {
+            var explicitDriverUser = await _db.Users
+                .AsNoTracking()
+                .Include(u => u.Driver)
+                .Where(u => u.Id == explicitUserId.Value &&
+                            u.IsActive &&
+                            u.DriverId != null &&
+                            u.Driver != null &&
+                            u.Driver.IsActive)
+                .Select(u => new ResolvedDriverRecipient(
+                    u.Id,
+                    u.Driver != null ? u.Driver.FullName : u.Email))
+                .FirstOrDefaultAsync(ct);
+
+            return explicitDriverUser;
+        }
+
+        var resolvedTruckId = truckId;
+
+        if (!resolvedTruckId.HasValue && routeId.HasValue)
+        {
+            resolvedTruckId = await _db.Routes
+                .AsNoTracking()
+                .Where(r => r.Id == routeId.Value)
+                .Select(r => (Guid?)r.TruckId)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        if (!resolvedTruckId.HasValue && routeStopId.HasValue)
+        {
+            resolvedTruckId = await _db.RouteStops
+                .AsNoTracking()
+                .Where(s => s.Id == routeStopId.Value)
+                .Select(s => (Guid?)s.Route.TruckId)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        if (!resolvedTruckId.HasValue && parcelId.HasValue)
+        {
+            var parcelTruckCode = await _db.Parcels
+                .AsNoTracking()
+                .Where(p => p.Id == parcelId.Value)
+                .Select(p => p.TruckId)
+                .FirstOrDefaultAsync(ct);
+
+            if (!string.IsNullOrWhiteSpace(parcelTruckCode))
+            {
+                resolvedTruckId = await _db.Trucks
+                    .AsNoTracking()
+                    .Where(t => t.TruckCode == parcelTruckCode)
+                    .Select(t => (Guid?)t.Id)
+                    .FirstOrDefaultAsync(ct);
+            }
+        }
+
+        if (!resolvedTruckId.HasValue)
+            return null;
+
+        var activeDriverId = await _db.DriverAssignments
+            .AsNoTracking()
+            .Where(a => a.TruckId == resolvedTruckId.Value && a.IsActive)
+            .Select(a => (Guid?)a.DriverId)
+            .FirstOrDefaultAsync(ct);
+
+        if (!activeDriverId.HasValue)
+            return null;
+
+        return await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Driver)
+            .Where(u => u.DriverId == activeDriverId.Value &&
+                        u.IsActive &&
+                        u.Driver != null &&
+                        u.Driver.IsActive)
+            .Select(u => new ResolvedDriverRecipient(
+                u.Id,
+                u.Driver != null ? u.Driver.FullName : u.Email))
+            .FirstOrDefaultAsync(ct);
+    }
+
     // ----- helpers -----
+
+    private static bool IsActiveAlertRole(UserRole role) =>
+        role is UserRole.SystemAdministrator
+            or UserRole.OperationsSupervisor
+            or UserRole.WarehouseOperator
+            or UserRole.DeliveryDriver;
+
+    private static bool IsAdminOnlyRecipients(IReadOnlyCollection<UserRole> roles) =>
+        roles.Count > 0 && roles.All(r => r == UserRole.SystemAdministrator);
+
+    private async Task PublishAlertEventAsync(
+        string eventType,
+        Guid alertId,
+        string alertCode,
+        IReadOnlyCollection<UserRole> recipientRoles,
+        string message,
+        CancellationToken ct)
+    {
+        if (_notifications is null)
+            return;
+
+        var update = new ControlTowerUpdateEvent(
+            eventType,
+            "Alert",
+            alertId,
+            message,
+            DateTime.UtcNow);
+
+        if (IsAdminOnlyRecipients(recipientRoles))
+        {
+            await _notifications.PublishToGroupAsync(ControlTowerHub.AdminsGroup, update, ct);
+            return;
+        }
+
+        await _notifications.PublishAsync(update, ct);
+    }
 
     private static bool IsActiveStatus(AlertStatus status) =>
         status is AlertStatus.New or AlertStatus.Acknowledged or AlertStatus.Assigned or AlertStatus.InProgress;
@@ -1132,7 +1705,6 @@ public class AlertService : IAlertService
             : [UserRole.WarehouseOperator],
         AlertType.ParcelDeliveryException =>
         [
-            UserRole.Dispatcher,
             UserRole.OperationsSupervisor
         ],
         AlertType.TruckWeightCapacityNearLimit =>
@@ -1143,7 +1715,6 @@ public class AlertService : IAlertService
         AlertType.RouteCancelledAfterDispatch or
         AlertType.RouteStopSkipped =>
         [
-            UserRole.Dispatcher,
             UserRole.OperationsSupervisor
         ],
         _ =>

@@ -2,12 +2,30 @@
 
 import { useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
+import { Loader2 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
+
+const AUTH_SHELL_BYPASS = ["/login", "/accept-invite"];
 
 export default function AppShell({ children }: { children: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
+  const { status } = useAuth();
+
+  if (AUTH_SHELL_BYPASS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return <>{children}</>;
+  }
+
+  if (status !== "authenticated") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+        <Loader2 className="mr-2 h-5 w-5 animate-spin text-blue-600" />
+        Verifying session...
+      </div>
+    );
+  }
   const page = pathname.startsWith("/parcels")
     ? {
         title: "Parcel Management",
@@ -74,6 +92,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
                         subtitle: "In-App Operational Notifications",
                         mode: "live-db" as const,
                       }
+                    : pathname.startsWith("/admin/users")
+                      ? {
+                          title: "User Management",
+                          subtitle: "Login Accounts, Invitations & Access Control",
+                          mode: "live-db" as const,
+                        }
                     : pathname.startsWith("/control-tower")
                       ? {
                           title: "AI Control Tower",

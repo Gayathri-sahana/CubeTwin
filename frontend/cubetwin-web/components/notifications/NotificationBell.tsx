@@ -24,6 +24,8 @@ import {
   type AlertNotification,
 } from "@/lib/types/alert";
 import { AlertSeverityBadge } from "@/components/alerts/AlertBadges";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { getNotificationAlertHref } from "@/lib/utils/auth-helpers";
 
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
@@ -40,6 +42,7 @@ function formatDateTime(iso: string) {
 
 export default function NotificationBell() {
   const pathname = usePathname();
+  const { status, user } = useAuth();
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const [open, setOpen] = useState(false);
@@ -76,8 +79,9 @@ export default function NotificationBell() {
     }
   }, []);
 
-  // Load unread count on mount and when navigating between pages.
+  // Load unread count on mount and when navigating between pages (only when authenticated).
   useEffect(() => {
+    if (status !== "authenticated") return;
     let cancelled = false;
     getUnreadNotificationCount()
       .then((data) => {
@@ -87,7 +91,7 @@ export default function NotificationBell() {
     return () => {
       cancelled = true;
     };
-  }, [pathname]);
+  }, [pathname, status]);
 
   // Keep unread count (and open dropdown) in sync when read or alert actions happen elsewhere in the app.
   useEffect(() => {
@@ -258,68 +262,89 @@ export default function NotificationBell() {
               </div>
             ) : (
               <ul className="divide-y divide-slate-100">
-                {items.map((n) => (
-                  <li
-                    key={n.id}
-                    className={`px-4 py-3 ${
-                      n.isRead ? "bg-white" : "bg-blue-50/50"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-start gap-2">
-                        <span
-                          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                            n.isRead ? "bg-transparent" : "bg-blue-600"
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <Link
-                            href={`/alerts/${n.alertId}`}
-                            onClick={() => setOpen(false)}
-                            className={`block truncate text-xs hover:text-blue-600 ${
-                              n.isRead
-                                ? "font-medium text-slate-700"
-                                : "font-semibold text-slate-900"
+                {items.map((n) => {
+                  const alertHref = getNotificationAlertHref(user, n.alertId);
+                  return (
+                    <li
+                      key={n.id}
+                      className={`px-4 py-3 ${
+                        n.isRead ? "bg-white" : "bg-blue-50/50"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-2">
+                          <span
+                            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                              n.isRead ? "bg-transparent" : "bg-blue-600"
                             }`}
-                          >
-                            {n.title}
-                          </Link>
-                          <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">
-                            {n.message}
-                          </p>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                            <Link
-                              href={`/alerts/${n.alertId}`}
-                              onClick={() => setOpen(false)}
-                              className="font-mono font-medium text-blue-600 hover:underline"
-                            >
-                              {n.alertCode}
-                            </Link>
-                            <AlertSeverityBadge severity={n.alertSeverity} />
-                            <span>· {userRoleLabels[n.recipientRole]}</span>
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            {alertHref ? (
+                              <Link
+                                href={alertHref}
+                                onClick={() => setOpen(false)}
+                                className={`block truncate text-xs hover:text-blue-600 ${
+                                  n.isRead
+                                    ? "font-medium text-slate-700"
+                                    : "font-semibold text-slate-900"
+                                }`}
+                              >
+                                {n.title}
+                              </Link>
+                            ) : (
+                              <p
+                                className={`truncate text-xs ${
+                                  n.isRead
+                                    ? "font-medium text-slate-700"
+                                    : "font-semibold text-slate-900"
+                                }`}
+                              >
+                                {n.title}
+                              </p>
+                            )}
+                            <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">
+                              {n.message}
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                              {alertHref ? (
+                                <Link
+                                  href={alertHref}
+                                  onClick={() => setOpen(false)}
+                                  className="font-mono font-medium text-blue-600 hover:underline"
+                                >
+                                  {n.alertCode}
+                                </Link>
+                              ) : (
+                                <span className="font-mono font-medium text-slate-600">
+                                  {n.alertCode}
+                                </span>
+                              )}
+                              <AlertSeverityBadge severity={n.alertSeverity} />
+                              <span>· {userRoleLabels[n.recipientRole]}</span>
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-400">
+                              {formatDateTime(n.createdAt)}
+                            </p>
                           </div>
-                          <p className="mt-1 text-[11px] text-slate-400">
-                            {formatDateTime(n.createdAt)}
-                          </p>
                         </div>
-                      </div>
 
-                      {!n.isRead && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkRead(n.id)}
-                          disabled={markingId !== null || markingAll}
-                          title="Mark as read"
-                          aria-label={`Mark ${n.alertCode} notification as read`}
-                          className="shrink-0 rounded-md p-1 text-blue-600 hover:bg-blue-100 disabled:opacity-50"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                        {!n.isRead && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkRead(n.id)}
+                            disabled={markingId !== null || markingAll}
+                            title="Mark as read"
+                            aria-label={`Mark ${n.alertCode} notification as read`}
+                            className="shrink-0 rounded-md p-1 text-blue-600 hover:bg-blue-100 disabled:opacity-50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

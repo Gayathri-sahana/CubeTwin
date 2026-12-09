@@ -1,9 +1,13 @@
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Models.Auth;
 
 namespace CubeTwin.Api.Data;
 
-public class CubeTwinDbContext : DbContext
+public class CubeTwinDbContext
+    : IdentityDbContext<ApplicationUser, ApplicationRole, Guid>
 {
     public CubeTwinDbContext(DbContextOptions<CubeTwinDbContext> options) : base(options)
     {
@@ -18,6 +22,7 @@ public class CubeTwinDbContext : DbContext
     public DbSet<AlertRoleRecipient> AlertRoleRecipients => Set<AlertRoleRecipient>();
     public DbSet<AlertActivityHistory> AlertActivityHistory => Set<AlertActivityHistory>();
     public DbSet<AlertNotification> AlertNotifications => Set<AlertNotification>();
+    public DbSet<AlertNotificationRead> AlertNotificationReads => Set<AlertNotificationRead>();
     public DbSet<LoadingPlan> LoadingPlans => Set<LoadingPlan>();
     public DbSet<LoadingPlanItem> LoadingPlanItems => Set<LoadingPlanItem>();
     public DbSet<Driver> Drivers => Set<Driver>();
@@ -25,6 +30,10 @@ public class CubeTwinDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        // Identity tables (users, roles, ...). Must run first; existing entity configuration follows unchanged.
+        base.OnModelCreating(modelBuilder);
+        ConfigureIdentity(modelBuilder);
+
         modelBuilder.Entity<Truck>(entity =>
         {
             entity.ToTable("trucks", t =>
@@ -277,6 +286,25 @@ public class CubeTwinDbContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<AlertNotificationRead>(entity =>
+        {
+            entity.ToTable("alert_notification_reads");
+            entity.HasKey(r => new { r.AlertNotificationId, r.UserId });
+
+            entity.Property(r => r.ReadAt).HasDefaultValueSql("NOW()");
+            entity.HasIndex(r => r.UserId);
+
+            entity.HasOne(r => r.AlertNotification)
+                .WithMany()
+                .HasForeignKey(r => r.AlertNotificationId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(r => r.User)
+                .WithMany()
+                .HasForeignKey(r => r.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<LoadingPlan>(entity =>
         {
             entity.ToTable("loading_plans");
@@ -349,7 +377,9 @@ public class CubeTwinDbContext : DbContext
             entity.Property(d => d.FullName).IsRequired().HasMaxLength(120);
             entity.Property(d => d.PhoneNumber).HasMaxLength(32);
             entity.Property(d => d.DrivingLicenceNumber).HasMaxLength(64);
-            entity.Property(d => d.IsActive).HasDefaultValue(true);
+            // ValueGeneratedNever forces EF Core to always emit IsActive on INSERT so an explicit
+            // false is never omitted and silently replaced by the PostgreSQL DEFAULT true.
+            entity.Property(d => d.IsActive).HasDefaultValue(true).ValueGeneratedNever();
             entity.Property(d => d.CreatedAtUtc).HasDefaultValueSql("NOW()");
             entity.Property(d => d.UpdatedAtUtc).HasDefaultValueSql("NOW()");
 
@@ -387,6 +417,76 @@ public class CubeTwinDbContext : DbContext
             entity.HasOne(a => a.Truck)
                 .WithMany()
                 .HasForeignKey(a => a.TruckId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    // Identity tables follow the project's lower-case snake_case table naming.
+    // Only new tables are configured here; no existing entity is touched.
+    private static void ConfigureIdentity(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ApplicationRole>().ToTable("roles");
+        modelBuilder.Entity<IdentityUserRole<Guid>>(entity =>
+        {
+            entity.ToTable("user_roles");
+
+            // Exactly one login role per account, enforced by the database.
+            entity.HasIndex(r => r.UserId)
+                .IsUnique()
+                .HasDatabaseName("UX_user_roles_UserId");
+        });
+        modelBuilder.Entity<IdentityUserClaim<Guid>>().ToTable("user_claims");
+        modelBuilder.Entity<IdentityUserLogin<Guid>>().ToTable("user_logins");
+        modelBuilder.Entity<IdentityUserToken<Guid>>().ToTable("user_tokens");
+        modelBuilder.Entity<IdentityRoleClaim<Guid>>().ToTable("role_claims");
+
+        modelBuilder.Entity<ApplicationUser>(entity =>
+        {
+            entity.ToTable("users", t =>
+            {
+                // Only the two supported designations may be stored.
+                t.HasCheckConstraint(
+                    "CK_users_OperationsDesignation_Valid",
+                    "\"OperationsDesignation\" IS NULL OR \"OperationsDesignation\" IN ('Supervisor', 'Operator')");
+
+                // Email is the login name: username/email and their normalized forms must agree.
+                t.HasCheckConstraint(
+                    "CK_users_Email_Is_UserName",
+                    "\"UserName\" = \"Email\" AND \"NormalizedUserName\" = \"NormalizedEmail\"");
+
+                // A login is either linked to a driver or has an operations designation, never both.
+                t.HasCheckConstraint(
+                    "CK_users_Driver_Or_Designation",
+                    "\"DriverId\" IS NULL OR \"OperationsDesignation\" IS NULL");
+            });
+
+            entity.Property(u => u.OperationsDesignation).HasConversion<string>().HasMaxLength(20);
+            // IsActive / MustSetPassword deliberately have NO database default. With a store default,
+            // EF Core treats the CLR default (false) as "unset" and omits it from the INSERT, so an
+            // explicit false would silently become true. The C# initializers supply the defaults.
+            entity.Property(u => u.IsActive).IsRequired();
+
+            // Every login account has an email, which is also its username.
+            entity.Property(u => u.Email).IsRequired();
+            entity.Property(u => u.NormalizedEmail).IsRequired();
+            entity.Property(u => u.UserName).IsRequired();
+            entity.Property(u => u.NormalizedUserName).IsRequired();
+            entity.Property(u => u.MustSetPassword).IsRequired();
+            entity.Property(u => u.CreatedAt).HasDefaultValueSql("NOW()");
+
+            // Unique normalized email (Identity's default EmailIndex is not unique).
+            entity.HasIndex(u => u.NormalizedEmail)
+                .HasDatabaseName("EmailIndex")
+                .IsUnique();
+
+            // A fleet driver can be linked to at most one login. Nulls are allowed many times.
+            entity.HasIndex(u => u.DriverId)
+                .IsUnique()
+                .HasDatabaseName("IX_users_DriverId");
+
+            entity.HasOne(u => u.Driver)
+                .WithOne()
+                .HasForeignKey<ApplicationUser>(u => u.DriverId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

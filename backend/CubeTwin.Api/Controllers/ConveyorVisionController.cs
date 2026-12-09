@@ -1,6 +1,8 @@
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 
@@ -8,6 +10,7 @@ namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/conveyor-vision")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class ConveyorVisionController : ControllerBase
 {
     private readonly IParcelRegistrationService _registration;
@@ -58,6 +61,7 @@ public class ConveyorVisionController : ControllerBase
 
     // POST /api/conveyor-vision/parcels/manual
     [HttpPost("parcels/manual")]
+    [ValidateCsrf]
     public async Task<ActionResult<ConveyorVisionParcelResponse>> RegisterManual(
         ManualParcelRegistrationRequest request,
         CancellationToken ct)
@@ -89,6 +93,7 @@ public class ConveyorVisionController : ControllerBase
 
     // POST /api/conveyor-vision/parcels/upload
     [HttpPost("parcels/upload")]
+    [ValidateCsrf]
     [RequestSizeLimit(20 * 1024 * 1024)]
     public async Task<ActionResult<ConveyorVisionParcelResponse>> UploadImage(
         IFormFile file,
@@ -130,6 +135,15 @@ public class ConveyorVisionController : ControllerBase
 
             return CreatedAtAction(nameof(GetParcel), new { id = draft.Id }, draft);
         }
+        catch (ParcelRegistrationConflictException ex)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = ex.Title,
+                Detail = ex.Message
+            });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new ProblemDetails
@@ -143,6 +157,7 @@ public class ConveyorVisionController : ControllerBase
 
     // POST /api/conveyor-vision/parcels/{id}/process
     [HttpPost("parcels/{id:guid}/process")]
+    [ValidateCsrf]
     public async Task<ActionResult<ConveyorVisionParcelResponse>> ProcessImage(
         Guid id,
         [FromBody] ProcessParcelImageRequest? request,
@@ -167,6 +182,7 @@ public class ConveyorVisionController : ControllerBase
 
     // PUT /api/conveyor-vision/parcels/{id}/measurements
     [HttpPut("parcels/{id:guid}/measurements")]
+    [ValidateCsrf]
     public async Task<ActionResult<ConveyorVisionParcelResponse>> UpdateMeasurements(
         Guid id,
         UpdateEstimatedDimensionsRequest request,
@@ -200,6 +216,7 @@ public class ConveyorVisionController : ControllerBase
 
     // POST /api/conveyor-vision/parcels/{id}/verify
     [HttpPost("parcels/{id:guid}/verify")]
+    [ValidateCsrf]
     public async Task<ActionResult<ConveyorVisionParcelResponse>> VerifyMeasurements(
         Guid id,
         VerifyParcelMeasurementsRequest request,

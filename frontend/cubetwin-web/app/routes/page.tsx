@@ -17,6 +17,8 @@ import {
   Truck as TruckIcon,
   type LucideIcon,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import {
   createRoute,
   deleteRoute,
@@ -50,6 +52,9 @@ function formatDate(iso: string) {
 }
 
 export default function RoutesPage() {
+  const { user } = useAuth();
+  const canManageRoutes = isSupervisorOrAdmin(user);
+
   const [routes, setRoutes] = useState<RouteSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -243,14 +248,16 @@ export default function RoutesPage() {
             />
             Refresh
           </button>
-          <button
-            type="button"
-            onClick={openCreateForm}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            <Plus className="h-4 w-4" />
-            Create Route
-          </button>
+          {canManageRoutes && (
+            <button
+              type="button"
+              onClick={openCreateForm}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              <Plus className="h-4 w-4" />
+              Create Route
+            </button>
+          )}
         </div>
       </section>
 
@@ -350,17 +357,20 @@ export default function RoutesPage() {
           <div className="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
             <p className="text-sm font-medium text-slate-700">No routes yet</p>
             <p className="mt-1 text-sm text-slate-500">
-              Create your first delivery route to start adding stops and
-              assigning parcels.
+              {canManageRoutes
+                ? "Create your first delivery route to start adding stops and assigning parcels."
+                : "No delivery routes have been created yet."}
             </p>
-            <button
-              type="button"
-              onClick={openCreateForm}
-              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-            >
-              <Plus className="h-4 w-4" />
-              Create Route
-            </button>
+            {canManageRoutes && (
+              <button
+                type="button"
+                onClick={openCreateForm}
+                className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              >
+                <Plus className="h-4 w-4" />
+                Create Route
+              </button>
+            )}
           </div>
         ) : visibleRoutes.length === 0 ? (
           <div className="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
@@ -398,6 +408,7 @@ export default function RoutesPage() {
               <tbody className="divide-y divide-slate-100">
                 {visibleRoutes.map((r) => {
                   const canEdit = isActiveRouteStatus(r.status);
+                  const canDelete = r.status === "Planned";
                   return (
                     <tr key={r.id} className="hover:bg-slate-50">
                       <td className="whitespace-nowrap py-3 pr-4">
@@ -448,28 +459,38 @@ export default function RoutesPage() {
                           >
                             <Eye className="h-4 w-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditForm(r)}
-                            disabled={!canEdit}
-                            title={
-                              canEdit
-                                ? `Edit ${r.routeCode}`
-                                : `Closed routes (${routeStatusLabels[r.status]}) cannot be edited`
-                            }
-                            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-                            aria-label={`Edit ${r.routeCode}`}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => askDelete(r)}
-                            className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
-                            aria-label={`Delete ${r.routeCode}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {canManageRoutes && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditForm(r)}
+                                disabled={!canEdit}
+                                title={
+                                  canEdit
+                                    ? `Edit ${r.routeCode}`
+                                    : `Closed routes (${routeStatusLabels[r.status]}) cannot be edited`
+                                }
+                                className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+                                aria-label={`Edit ${r.routeCode}`}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => askDelete(r)}
+                                disabled={!canDelete}
+                                title={
+                                  canDelete
+                                    ? `Delete ${r.routeCode}`
+                                    : "Only Planned routes can be deleted. Active, Completed, and Cancelled routes are retained for operational history."
+                                }
+                                className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+                                aria-label={`Delete ${r.routeCode}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -486,13 +507,14 @@ export default function RoutesPage() {
           key={`route-details-${viewingRouteId}`}
           routeId={viewingRouteId}
           refreshKey={detailRefreshKey}
+          canManage={canManageRoutes}
           onClose={() => setViewingRouteId(null)}
           onEditRoute={openEditForm}
           onRouteChanged={loadRoutes}
         />
       )}
 
-      {formOpen && (
+      {canManageRoutes && formOpen && (
         <RouteForm
           key={`route-form-${editingRoute?.id ?? "new"}`}
           route={editingRoute}
@@ -501,7 +523,7 @@ export default function RoutesPage() {
         />
       )}
 
-      {deletingRoute && (
+      {canManageRoutes && deletingRoute && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="absolute inset-0 bg-slate-900/50"

@@ -65,7 +65,6 @@ export function AssignAlertModal({
       await onSubmit({
         assignedToRole,
         assignedToDisplayName: assignedToDisplayName.trim() || undefined,
-        actorRole: "OperationsSupervisor",
         notes: notes.trim() || undefined,
       });
     } catch (error) {
@@ -233,7 +232,6 @@ export function EscalateAlertModal({
     try {
       await onSubmit({
         escalateToRole,
-        actorRole: "OperationsSupervisor",
         notes: notes.trim() || undefined,
       });
     } catch (error) {
@@ -380,7 +378,6 @@ export function ResolveAlertModal({
     try {
       await onSubmit({
         resolutionNotes: trimmed,
-        actorRole: "OperationsSupervisor",
       });
     } catch (error) {
       setServerError(errorText(error, "Could not resolve alert."));
@@ -506,7 +503,6 @@ export function DismissAlertModal({
     try {
       await onSubmit({
         dismissalReason: trimmed,
-        actorRole: "OperationsSupervisor",
       });
     } catch (error) {
       setServerError(errorText(error, "Could not dismiss alert."));

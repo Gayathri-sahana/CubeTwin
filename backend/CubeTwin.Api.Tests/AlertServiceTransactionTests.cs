@@ -165,24 +165,24 @@ public class AlertServiceTransactionTests
 
         var assigned = await service.AssignAsync(alertId, new AssignAlertRequest
         {
-            AssignedToRole = UserRole.Dispatcher,
+            AssignedToRole = UserRole.WarehouseOperator,
             ActorRole = UserRole.OperationsSupervisor
         });
         Assert.True(assigned.Succeeded);
         Assert.Equal(AlertStatus.Assigned, assigned.Data!.Status);
 
-        var started = await service.StartAsync(alertId, new AlertActionRequest { ActorRole = UserRole.Dispatcher });
+        var started = await service.StartAsync(alertId, new AlertActionRequest { ActorRole = UserRole.WarehouseOperator });
         Assert.True(started.Succeeded);
         Assert.Equal(AlertStatus.InProgress, started.Data!.Status);
 
-        var escalated = await service.EscalateAsync(alertId, new EscalateAlertRequest { ActorRole = UserRole.Dispatcher });
+        var escalated = await service.EscalateAsync(alertId, new EscalateAlertRequest { ActorRole = UserRole.WarehouseOperator });
         Assert.True(escalated.Succeeded);
         Assert.Equal(1, escalated.Data!.EscalationLevel);
 
         var resolved = await service.ResolveAsync(alertId, new ResolveAlertRequest
         {
             ResolutionNotes = "Load balanced.",
-            ActorRole = UserRole.Dispatcher
+            ActorRole = UserRole.WarehouseOperator
         });
         Assert.True(resolved.Succeeded);
         Assert.Equal(AlertStatus.Resolved, resolved.Data!.Status);

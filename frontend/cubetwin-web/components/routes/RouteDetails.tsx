@@ -69,6 +69,7 @@ function kg(value: number) {
 type RouteDetailsProps = {
   routeId: string;
   refreshKey: number;
+  canManage?: boolean;
   onClose: () => void;
   onEditRoute: (route: RouteSummary) => void;
   onRouteChanged: () => void;
@@ -77,6 +78,7 @@ type RouteDetailsProps = {
 export default function RouteDetails({
   routeId,
   refreshKey,
+  canManage = true,
   onClose,
   onEditRoute,
   onRouteChanged,
@@ -416,7 +418,7 @@ export default function RouteDetails({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {route && routeActive && (
+            {canManage && route && routeActive && (
               <button
                 type="button"
                 onClick={() => onEditRoute(route)}
@@ -548,7 +550,7 @@ export default function RouteDetails({
                     Ordered by stop sequence number.
                   </p>
                 </div>
-                {routeActive && (
+                {canManage && routeActive && (
                   <button
                     type="button"
                     onClick={openAddStop}
@@ -571,7 +573,7 @@ export default function RouteDetails({
                       ? "Add delivery stops to organize destinations and assign parcels."
                       : "This route has no recorded stops."}
                   </p>
-                  {routeActive && (
+                  {canManage && routeActive && (
                     <button
                       type="button"
                       onClick={openAddStop}
@@ -594,8 +596,9 @@ export default function RouteDetails({
                     );
                     const isNextAvailableStop =
                       routeActive && stopOpen && !hasPendingPrecedingStop;
-                    const canEditStop = routeActive && stopOpen;
+                    const canEditStop = canManage && routeActive && stopOpen;
                     const canDeleteStop =
+                      canManage &&
                       route.status === "Planned" &&
                       stop.status !== "Arrived" &&
                       stop.status !== "Completed";
@@ -716,7 +719,8 @@ export default function RouteDetails({
                                       Status
                                     </th>
                                     {(canRemoveParcel ||
-                                      (routeActive &&
+                                      (canManage &&
+                                        routeActive &&
                                         (stop.status === "Pending" ||
                                           stop.status === "Arrived"))) && (
                                       <th className="px-3 py-1.5 text-right font-medium">
@@ -728,6 +732,7 @@ export default function RouteDetails({
                                 <tbody className="divide-y divide-slate-100">
                                   {stop.parcels.map((p) => {
                                     const canReportException =
+                                      canManage &&
                                       routeActive &&
                                       (stop.status === "Pending" ||
                                         stop.status === "Arrived") &&
@@ -755,7 +760,8 @@ export default function RouteDetails({
                                         <StatusBadge status={p.status} />
                                       </td>
                                       {(canRemoveParcel ||
-                                        (routeActive &&
+                                        (canManage &&
+                                          routeActive &&
                                           (stop.status === "Pending" ||
                                             stop.status === "Arrived"))) && (
                                         <td className="whitespace-nowrap px-3 py-2 text-right">
@@ -1019,7 +1025,7 @@ export default function RouteDetails({
         </div>
       )}
       {/* Report Delivery Exception Modal */}
-      {exceptionTarget && (
+      {canManage && exceptionTarget && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
           <div
             className="absolute inset-0 bg-slate-900/50"

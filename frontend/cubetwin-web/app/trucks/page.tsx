@@ -16,6 +16,8 @@ import {
   Route,
   type LucideIcon,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import { createTruck, deleteTruck, getTrucks, updateTruck } from "@/lib/api/trucks";
 import {
   truckStatuses,
@@ -35,6 +37,9 @@ function errorText(error: unknown, fallback: string) {
 }
 
 export default function TrucksPage() {
+  const { user } = useAuth();
+  const canManageTrucks = isSupervisorOrAdmin(user);
+
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -110,11 +115,13 @@ export default function TrucksPage() {
   }
 
   function openAddForm() {
+    if (!canManageTrucks) return;
     setEditingTruck(null);
     setFormOpen(true);
   }
 
   function openEditForm(truck: Truck) {
+    if (!canManageTrucks) return;
     setEditingTruck(truck);
     setFormOpen(true);
   }
@@ -139,6 +146,7 @@ export default function TrucksPage() {
   }
 
   function askDelete(truck: Truck) {
+    if (!canManageTrucks) return;
     setDeleteError("");
     setDeletingTruck(truck);
   }
@@ -182,14 +190,24 @@ export default function TrucksPage() {
             Register and manage fleet trucks, specifications, capacity and availability.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openAddForm}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" />
-          Add Truck
-        </button>
+        {canManageTrucks ? (
+          <button
+            type="button"
+            onClick={openAddForm}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" />
+            Add Truck
+          </button>
+        ) : (
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600"
+            title="Supervisors and Administrators can add, edit, or delete trucks."
+          >
+            <Eye className="h-3.5 w-3.5 text-slate-500" />
+            View only
+          </span>
+        )}
       </section>
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -272,15 +290,21 @@ export default function TrucksPage() {
         ) : trucks.length === 0 ? (
           <div className="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
             <p className="text-sm font-medium text-slate-700">No trucks yet</p>
-            <p className="mt-1 text-sm text-slate-500">Add your first truck to get started.</p>
-            <button
-              type="button"
-              onClick={openAddForm}
-              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-            >
-              <Plus className="h-4 w-4" />
-              Add Truck
-            </button>
+            <p className="mt-1 text-sm text-slate-500">
+              {canManageTrucks
+                ? "Add your first truck to get started."
+                : "No fleet trucks have been added yet."}
+            </p>
+            {canManageTrucks && (
+              <button
+                type="button"
+                onClick={openAddForm}
+                className="mt-4 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              >
+                <Plus className="h-4 w-4" />
+                Add Truck
+              </button>
+            )}
           </div>
         ) : visibleTrucks.length === 0 ? (
           <div className="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-6 text-center">
@@ -361,22 +385,26 @@ export default function TrucksPage() {
                         >
                           <Eye className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditForm(t)}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                          aria-label={`Edit ${t.truckCode}`}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => askDelete(t)}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Delete ${t.truckCode}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {canManageTrucks && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(t)}
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                              aria-label={`Edit ${t.truckCode}`}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => askDelete(t)}
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                              aria-label={`Delete ${t.truckCode}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -387,7 +415,7 @@ export default function TrucksPage() {
         )}
       </section>
 
-      {formOpen && (
+      {canManageTrucks && formOpen && (
         <TruckForm
           // key resets the form's state each time it opens for a different truck
           key={editingTruck?.id ?? "new"}
@@ -405,7 +433,7 @@ export default function TrucksPage() {
         />
       )}
 
-      {deletingTruck && (
+      {canManageTrucks && deletingTruck && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="absolute inset-0 bg-slate-900/50"

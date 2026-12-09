@@ -52,13 +52,33 @@ public class AlertServiceResult<T>
         ErrorTitle = title,
         ErrorDetail = detail
     };
+
+    public static AlertServiceResult<T> Forbidden(string title, string detail) => new()
+    {
+        Succeeded = false,
+        StatusCode = StatusCodes.Status403Forbidden,
+        ErrorTitle = title,
+        ErrorDetail = detail
+    };
 }
+
+public sealed record NotificationAccessScope(
+    Guid UserId,
+    IReadOnlyCollection<UserRole> AllowedRoles,
+    UserRole? RequestedRole = null,
+    bool RequireExplicitUserMatch = false);
 
 public interface IAlertService
 {
     Task<PagedResponse<AlertSummaryItemResponse>> GetAlertsAsync(AlertQueryParameters query, CancellationToken ct = default);
+    Task<PagedResponse<AlertSummaryItemResponse>> GetAlertsAsync(AlertQueryParameters query, bool excludeAdminOnly, CancellationToken ct = default) =>
+        GetAlertsAsync(query, ct);
     Task<AlertServiceResult<AlertDetailResponse>> GetAlertByIdAsync(Guid id, CancellationToken ct = default);
+    Task<AlertServiceResult<AlertDetailResponse>> GetAlertByIdAsync(Guid id, bool excludeAdminOnly, CancellationToken ct = default) =>
+        GetAlertByIdAsync(id, ct);
     Task<AlertSummaryResponse> GetSummaryAsync(UserRole? role = null, CancellationToken ct = default);
+    Task<AlertSummaryResponse> GetSummaryAsync(UserRole? role, bool excludeAdminOnly, CancellationToken ct = default) =>
+        GetSummaryAsync(role, ct);
 
     Task<AlertServiceResult<AlertDetailResponse>> CreateAlertAsync(CreateAlertRequest request, CancellationToken ct = default);
     Task<AlertServiceResult<AlertDetailResponse>> RaiseParcelProcessingFailedAsync(
@@ -78,9 +98,20 @@ public interface IAlertService
     Task<AlertServiceResult<AlertDetailResponse>> EscalateAsync(Guid id, EscalateAlertRequest request, CancellationToken ct = default);
 
     Task<AlertServiceResult<List<AlertActivityHistoryResponse>>> GetHistoryAsync(Guid alertId, CancellationToken ct = default);
+    Task<AlertServiceResult<List<AlertActivityHistoryResponse>>> GetHistoryAsync(Guid alertId, bool excludeAdminOnly, CancellationToken ct = default) =>
+        GetHistoryAsync(alertId, ct);
 
     Task<PagedResponse<AlertNotificationResponse>> GetNotificationsAsync(NotificationQueryParameters query, CancellationToken ct = default);
     Task<UnreadCountResponse> GetUnreadCountAsync(UserRole? role = null, CancellationToken ct = default);
     Task<AlertServiceResult<AlertNotificationResponse>> MarkNotificationReadAsync(Guid id, CancellationToken ct = default);
     Task<MarkAllReadResponse> MarkAllNotificationsReadAsync(UserRole? role = null, CancellationToken ct = default);
+
+    Task<PagedResponse<AlertNotificationResponse>> GetNotificationsForUserAsync(
+        NotificationAccessScope scope, NotificationQueryParameters query, CancellationToken ct = default);
+    Task<UnreadCountResponse> GetUnreadCountForUserAsync(
+        NotificationAccessScope scope, CancellationToken ct = default);
+    Task<AlertServiceResult<AlertNotificationResponse>> MarkNotificationReadForUserAsync(
+        Guid id, NotificationAccessScope scope, CancellationToken ct = default);
+    Task<MarkAllReadResponse> MarkAllNotificationsReadForUserAsync(
+        NotificationAccessScope scope, CancellationToken ct = default);
 }

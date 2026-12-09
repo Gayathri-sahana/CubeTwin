@@ -5,7 +5,10 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.Hubs;
+using CubeTwin.Api.Models.Auth;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
+using Microsoft.AspNetCore.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -26,8 +29,56 @@ builder.Services.AddSignalR();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "";
 builder.Services.AddDbContext<CubeTwinDbContext>(options =>
     options.UseNpgsql(connectionString));
+
+// Persistent Data Protection keys for auth cookies, antiforgery tokens, and invitation tokens.
+builder.Services.AddCubeTwinDataProtection(builder.Configuration, builder.Environment);
+
+// Stage 2A authentication foundation: Identity cookie auth, claims factory, custom SecurityStamp
+// validation, CSRF/antiforgery, and named RBAC policies. Existing operational controllers remain
+// unaffected until Stage 2C.
+builder.Services
+    .AddIdentityCore<ApplicationUser>(IdentitySecuritySettings.Apply)
+    .AddRoles<ApplicationRole>()
+    .AddUserValidator<EmailAsUserNameValidator>()
+    .AddClaimsPrincipalFactory<CubeTwinClaimsPrincipalFactory>()
+    .AddEntityFrameworkStores<CubeTwinDbContext>()
+    .AddSignInManager()
+    .AddDefaultTokenProviders();
+
+builder.Services.AddScoped<ISecurityStampValidator, CubeTwinSecurityStampValidator>();
+builder.Services.Configure<SecurityStampValidatorOptions>(options =>
+{
+    options.ValidationInterval = IdentityAuthConfiguration.SecurityStampValidationInterval;
+});
+builder.Services.Configure<DataProtectionTokenProviderOptions>(options =>
+{
+    options.TokenLifespan = IdentityAuthConfiguration.InvitationTokenLifespan;
+});
+
+builder.Services
+    .AddAuthentication(IdentityConstants.ApplicationScheme)
+    .AddIdentityCookies();
+
+builder.Services.ConfigureApplicationCookie(options =>
+{
+    IdentityAuthConfiguration.ConfigureApplicationCookie(options, builder.Environment);
+});
+
+builder.Services.AddAntiforgery(options =>
+{
+    IdentityAuthConfiguration.ConfigureAntiforgery(options, builder.Environment);
+});
+
+builder.Services.AddAuthorization(AuthPolicies.Configure);
+
+builder.Services.AddScoped<LoginAccountRules>();
+builder.Services.AddScoped<AdminBootstrapper>();
+builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IAdminUserService, AdminUserService>();
+
 builder.Services.AddScoped<IAlertService, AlertService>();
 builder.Services.AddScoped<IDriverService, DriverService>();
+builder.Services.AddScoped<IDriverPortalService, DriverPortalService>();
 
 // Conveyor Vision services (image storage, OpenCV processing, ONNX inference, calibration, registration).
 builder.Services.Configure<ConveyorVisionOptions>(
@@ -55,6 +106,7 @@ builder.Services.AddSingleton<IControlTowerExplanationService, ControlTowerExpla
 builder.Services.AddSingleton<IControlTowerOperationalBriefService, ControlTowerOperationalBriefService>();
 builder.Services.AddSingleton<IControlTowerNotificationService, ControlTowerNotificationService>();
 builder.Services.AddScoped<IControlTowerAnalyzerService, ControlTowerAnalyzerService>();
+builder.Services.AddScoped<DemoDataSeeder>();
 
 // CORS. Add the production frontend URL to Cors:AllowedOrigins in configuration later.
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
@@ -66,6 +118,20 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// One-time first Administrator setup: `dotnet run -- --bootstrap-admin`.
+// It never runs on a normal start and exposes no endpoint.
+if (args.Contains(AdminBootstrapper.CommandLineFlag))
+{
+    return await AdminBootstrapper.RunFromCommandLineAsync(app.Services, app.Configuration);
+}
+
+// Explicit, idempotent demonstration dataset seeding: `dotnet run -- --seed-demo`.
+// Never runs on a normal start and exposes no HTTP endpoint.
+if (args.Contains(DemoDataSeeder.CommandLineFlag))
+{
+    return await DemoDataSeeder.RunFromCommandLineAsync(app.Services);
+}
 
 // Return a generic error to clients. Details are only written to the server log.
 app.UseExceptionHandler(errorApp =>
@@ -126,8 +192,10 @@ else
 }
 
 app.UseCors("Frontend");
+app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 app.MapHub<ControlTowerHub>("/hubs/control-tower");
 
 app.Run();
+return 0;

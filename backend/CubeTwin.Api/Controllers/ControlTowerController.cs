@@ -1,11 +1,14 @@
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/control-tower")]
+[Authorize(Policy = AuthPolicies.ControlTowerAccess)]
 public class ControlTowerController : ControllerBase
 {
     private readonly IControlTowerAnalyzerService _analyzer;
@@ -113,6 +116,8 @@ public class ControlTowerController : ControllerBase
 
     // POST /api/control-tower/exceptions/{id}/explain
     [HttpPost("exceptions/{id}/explain")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<ControlTowerExplainExceptionResponse>> ExplainException(
         string id,
         CancellationToken ct = default)
@@ -160,6 +165,8 @@ public class ControlTowerController : ControllerBase
 
     // POST /api/control-tower/ask
     [HttpPost("ask")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<ControlTowerAskResponse>> Ask(
         ControlTowerAskRequest request,
         CancellationToken ct = default)

@@ -11,12 +11,14 @@ import {
 
 type DriverDetailModalProps = {
   driverId: string;
+  canManage?: boolean;
   onClose: () => void;
   onReleaseAssignment: (assignmentId: string) => Promise<void>;
 };
 
 export default function DriverDetailModal({
   driverId,
+  canManage = true,
   onClose,
   onReleaseAssignment,
 }: DriverDetailModalProps) {
@@ -151,7 +153,7 @@ export default function DriverDetailModal({
                     Current Truck Assignment
                   </h4>
                 </div>
-                {detail.currentAssignment && (
+                {canManage && detail.currentAssignment && (
                   <button
                     type="button"
                     disabled={releasing}

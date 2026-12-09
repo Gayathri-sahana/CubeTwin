@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -5,11 +6,13 @@ using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
 using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class ParcelsController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
@@ -160,6 +163,7 @@ public class ParcelsController : ControllerBase
 
     // POST /api/parcels
     [HttpPost]
+    [ValidateCsrf]
     public async Task<ActionResult<ParcelResponse>> Create(CreateParcelRequest request)
     {
         var invalid = CheckStatus(request);
@@ -252,10 +256,10 @@ public class ParcelsController : ControllerBase
                 throw;
             }
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex)
         {
             // Another request may have saved the same tracking number at the same time.
-            if (await TrackingNumberExists(trackingNumber, null))
+            if (IsTrackingNumberUniqueViolation(ex) || await TrackingNumberExists(trackingNumber, null))
                 return DuplicateTrackingNumber(trackingNumber);
 
             await TryRaiseTechnicalProcessingFailureAsync(null, trackingNumber,
@@ -266,6 +270,7 @@ public class ParcelsController : ControllerBase
 
     // PUT /api/parcels/{id}
     [HttpPut("{id:guid}")]
+    [ValidateCsrf]
     public async Task<ActionResult<ParcelResponse>> Update(Guid id, UpdateParcelRequest request)
     {
         var invalid = CheckStatus(request);
@@ -398,6 +403,47 @@ public class ParcelsController : ControllerBase
                     }
                 }
 
+                var physicalOrPackingChanged =
+                    parcel.Length != request.LengthM ||
+                    parcel.Width != request.WidthM ||
+                    parcel.Height != request.HeightM ||
+                    parcel.Weight != request.WeightKg ||
+                    parcel.Fragile != request.Fragile ||
+                    parcel.DeliverySequence != request.DeliverySequence;
+                var statusRegressedToPreLoading =
+                    request.Status is ParcelStatus.Received or ParcelStatus.Sorted;
+
+                if (truckChanged || physicalOrPackingChanged || statusRegressedToPreLoading)
+                {
+                    var confirmedPlanCode = await _db.LoadingPlanItems
+                        .AsNoTracking()
+                        .Where(i =>
+                            i.IsPlaced &&
+                            i.ParcelId == id &&
+                            (i.LoadingPlan!.Status == LoadingPlanStatus.Confirmed ||
+                             i.LoadingPlan.Status == LoadingPlanStatus.Dispatched))
+                        .Select(i => i.LoadingPlan!.PlanCode)
+                        .FirstOrDefaultAsync();
+
+                    if (confirmedPlanCode is not null)
+                    {
+                        if (transaction is not null) await transaction.RollbackAsync();
+
+                        var reason = truckChanged
+                            ? "cannot change its truck assignment"
+                            : physicalOrPackingChanged
+                                ? "cannot change its dimensions, weight, fragility, or delivery sequence"
+                                : $"cannot revert its status to {request.Status}";
+
+                        return Conflict(new ProblemDetails
+                        {
+                            Status = StatusCodes.Status409Conflict,
+                            Title = "Parcel is locked in a confirmed loading plan",
+                            Detail = $"Parcel '{parcel.TrackingNumber}' is placed in loading plan '{confirmedPlanCode}' and {reason}."
+                        });
+                    }
+                }
+
                 CopyValues(request, parcel);
                 parcel.TruckId = truckCode;
 
@@ -447,9 +493,9 @@ public class ParcelsController : ControllerBase
                 throw;
             }
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex)
         {
-            if (await TrackingNumberExists(trackingNumber, id))
+            if (IsTrackingNumberUniqueViolation(ex) || await TrackingNumberExists(trackingNumber, id))
                 return DuplicateTrackingNumber(trackingNumber);
 
             await TryRaiseTechnicalProcessingFailureAsync(parcel.Id, trackingNumber,
@@ -473,10 +519,22 @@ public class ParcelsController : ControllerBase
 
     // DELETE /api/parcels/{id}
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<IActionResult> Delete(Guid id)
     {
         var parcel = await _db.Parcels.FirstOrDefaultAsync(p => p.Id == id);
         if (parcel is null) return NotFound(NotFoundProblem(id));
+
+        if (parcel.Status == ParcelStatus.Delivered)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Parcel cannot be deleted",
+                Detail = $"Parcel '{parcel.TrackingNumber}' has been Delivered and cannot be deleted. Delivered parcels are retained permanently for operational and delivery history."
+            });
+        }
 
         var routeStopCount = await _db.RouteStopParcels.CountAsync(sp => sp.ParcelId == id);
         if (routeStopCount > 0)
@@ -504,6 +562,16 @@ public class ParcelsController : ControllerBase
                 Status = StatusCodes.Status409Conflict,
                 Title = "Parcel is referenced by loading plans",
                 Detail = $"Parcel '{parcel.TrackingNumber}' is referenced by loading plan(s) {string.Join(", ", referencingPlanCodes)} and cannot be deleted."
+            });
+        }
+
+        if (parcel.Status != ParcelStatus.Received)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Parcel cannot be deleted",
+                Detail = $"Parcel '{parcel.TrackingNumber}' has status {parcel.Status} and cannot be deleted. Only unassigned Received parcels can be deleted."
             });
         }
 
@@ -603,9 +671,14 @@ public class ParcelsController : ControllerBase
 
     private Task<bool> TrackingNumberExists(string trackingNumber, Guid? ignoreId)
     {
-        var lower = trackingNumber.ToLower();
-        return _db.Parcels.AnyAsync(p => p.TrackingNumber.ToLower() == lower && p.Id != ignoreId);
+        var normalized = trackingNumber.Trim().ToLowerInvariant();
+        return _db.Parcels.AnyAsync(p => p.TrackingNumber.Trim().ToLower() == normalized && p.Id != ignoreId);
     }
+
+    private static bool IsTrackingNumberUniqueViolation(DbUpdateException ex) =>
+        ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg &&
+        (string.Equals(pg.ConstraintName, "IX_parcels_TrackingNumber", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(pg.ConstraintName, "UX_parcels_TrackingNumber_Normalized", StringComparison.OrdinalIgnoreCase));
 
     private static void CopyValues(CreateParcelRequest request, Parcel parcel)
     {

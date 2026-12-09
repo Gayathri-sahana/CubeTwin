@@ -30,10 +30,12 @@ function formatUtc(iso: string): string {
 export default function ExceptionDetailDrawer({
   exception,
   loadingDetail,
+  canExplainWithAi = true,
   onClose,
 }: {
   exception: ControlTowerException | null;
   loadingDetail?: boolean;
+  canExplainWithAi?: boolean;
   onClose: () => void;
 }) {
   const [aiExplanation, setAiExplanation] =
@@ -49,7 +51,7 @@ export default function ExceptionDetailDrawer({
   const correlatedAlerts = parseCorrelatedAlertTags(exception.rootCause);
 
   async function handleExplain() {
-    if (!exception || explaining) return;
+    if (!canExplainWithAi || !exception || explaining) return;
     setExplaining(true);
     setExplainError("");
     try {
@@ -189,8 +191,9 @@ export default function ExceptionDetailDrawer({
             </p>
           </div>
 
-          {/* Explain Exception with AI */}
-          <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-4">
+          {/* Explain Exception with AI (Administrator and Supervisor only) */}
+          {canExplainWithAi && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-900">
                 <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
@@ -291,7 +294,8 @@ export default function ExceptionDetailDrawer({
                 Click &ldquo;Explain with AI&rdquo; to generate a grounded root-cause, urgency, and resolution breakdown for {exception.entityDisplayName}.
               </p>
             )}
-          </div>
+            </div>
+          )}
 
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">

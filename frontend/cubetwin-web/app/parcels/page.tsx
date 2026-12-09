@@ -10,6 +10,8 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import {
   createParcel,
   deleteParcel,
@@ -27,7 +29,24 @@ function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
+function getParcelDeleteBlockReason(parcel: Parcel): string | null {
+  if (parcel.status === "Delivered") {
+    return "Delivered parcels cannot be deleted and are retained permanently for delivery history.";
+  }
+  if (parcel.status !== "Received") {
+    return `Parcels with status ${parcel.status} cannot be deleted. Only unassigned Received parcels can be deleted.`;
+  }
+  if (parcel.routeStopId || parcel.routeId) {
+    const routeLabel = parcel.routeCode ? `route ${parcel.routeCode}` : "a route stop";
+    return `Assigned to ${routeLabel} — cannot delete while assigned to a route stop.`;
+  }
+  return null;
+}
+
 export default function ParcelsPage() {
+  const { user } = useAuth();
+  const canDeleteParcels = isSupervisorOrAdmin(user);
+
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -142,12 +161,13 @@ export default function ParcelsPage() {
   }
 
   function askDelete(parcel: Parcel) {
+    if (!canDeleteParcels || getParcelDeleteBlockReason(parcel)) return;
     setDeleteError("");
     setDeletingParcel(parcel);
   }
 
   async function confirmDelete() {
-    if (!deletingParcel || deleting) return;
+    if (!deletingParcel || deleting || deleteError) return;
     setDeleting(true);
     setDeleteError("");
     try {
@@ -345,14 +365,21 @@ export default function ParcelsPage() {
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => askDelete(p)}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Delete ${p.trackingNumber}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {canDeleteParcels && (() => {
+                          const deleteBlockReason = getParcelDeleteBlockReason(p);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => askDelete(p)}
+                              disabled={Boolean(deleteBlockReason)}
+                              title={deleteBlockReason ?? `Delete ${p.trackingNumber}`}
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+                              aria-label={`Delete ${p.trackingNumber}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -379,7 +406,7 @@ export default function ParcelsPage() {
         <ParcelDetails parcel={viewingParcel} onClose={() => setViewingParcel(null)} />
       )}
 
-      {deletingParcel && (
+      {canDeleteParcels && deletingParcel && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="absolute inset-0 bg-slate-900/50"
@@ -404,20 +431,25 @@ export default function ParcelsPage() {
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeletingParcel(null)}
+                onClick={() => {
+                  setDeletingParcel(null);
+                  setDeleteError("");
+                }}
                 disabled={deleting}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
               >
-                Cancel
+                {deleteError ? "Close" : "Cancel"}
               </button>
-              <button
-                type="button"
-                onClick={confirmDelete}
-                disabled={deleting}
-                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {deleting ? "Deleting..." : "Delete"}
-              </button>
+              {!deleteError && (
+                <button
+                  type="button"
+                  onClick={confirmDelete}
+                  disabled={deleting}
+                  className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {deleting ? "Deleting..." : "Delete"}
+                </button>
+              )}
             </div>
           </div>
         </div>
