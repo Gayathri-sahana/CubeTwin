@@ -8,7 +8,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
@@ -68,88 +67,3 @@ jobs:
           pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt pytest httpx
       - run: python -m pytest
-
-  docker-build-push:
-    name: Build & Push Images to ACR
-    needs: [frontend-ci, backend-ci, vision-ci]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Azure OIDC Login (Workload Identity Federation)
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Login to Azure Container Registry
-        run: az acr login --name "${{ vars.ACR_NAME }}"
-
-      - name: Build & Push Frontend
-        uses: docker/build-push-action@v6
-        with:
-          context: frontend/cubetwin-web
-          platforms: linux/amd64
-          push: true
-          tags: ${{ vars.ACR_LOGIN_SERVER }}/stacksync-frontend:${{ github.sha }}
-          build-args: |
-            API_INTERNAL_URL=${{ vars.BACKEND_PUBLIC_URL }}
-            NEXT_PUBLIC_SIGNALR_BASE_URL=${{ vars.BACKEND_PUBLIC_URL }}
-
-      - name: Build & Push Backend
-        uses: docker/build-push-action@v6
-        with:
-          context: backend
-          file: backend/CubeTwin.Api/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ vars.ACR_LOGIN_SERVER }}/stacksync-backend:${{ github.sha }}
-
-      - name: Build & Push Python Vision (CPU)
-        uses: docker/build-push-action@v6
-        with:
-          context: vision-service
-          platforms: linux/amd64
-          push: true
-          tags: ${{ vars.ACR_LOGIN_SERVER }}/stacksync-vision:${{ github.sha }}
-
-  deploy-staging:
-    name: Deploy to Staging (Azure Container Apps)
-    needs: docker-build-push
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    environment: staging
-    runs-on: ubuntu-latest
-    steps:
-      - name: Azure OIDC Login
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Update Container Apps (Staging)
-        run: |
-          az containerapp update --name "${{ vars.STAGING_VISION_APP }}" --resource-group "${{ vars.STAGING_RG }}" --image "${{ vars.ACR_LOGIN_SERVER }}/stacksync-vision:${{ needs.docker-build-push.outputs.image_tag }}"
-          az containerapp update --name "${{ vars.STAGING_BACKEND_APP }}" --resource-group "${{ vars.STAGING_RG }}" --image "${{ vars.ACR_LOGIN_SERVER }}/stacksync-backend:${{ needs.docker-build-push.outputs.image_tag }}"
-          az containerapp update --name "${{ vars.STAGING_FRONTEND_APP }}" --resource-group "${{ vars.STAGING_RG }}" --image "${{ vars.ACR_LOGIN_SERVER }}/stacksync-frontend:${{ needs.docker-build-push.outputs.image_tag }}"
-
-  deploy-production:
-    name: Deploy to Production (Azure Container Apps)
-    needs: [docker-build-push, deploy-staging]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    environment: production
-    runs-on: ubuntu-latest
-    steps:
-      - name: Azure OIDC Login
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Update Container Apps (Production)
-        run: |
-          az containerapp update --name "${{ vars.PROD_VISION_APP }}" --resource-group "${{ vars.PROD_RG }}" --image "${{ vars.ACR_LOGIN_SERVER }}/stacksync-vision:${{ needs.docker-build-push.outputs.image_tag }}"
-          az containerapp update --name "${{ vars.PROD_BACKEND_APP }}" --resource-group "${{ vars.PROD_RG }}" --image "${{ vars.ACR_LOGIN_SERVER }}/stacksync-backend:${{ needs.docker-build-push.outputs.image_tag }}"
-          az containerapp update --name "${{ vars.PROD_FRONTEND_APP }}" --resource-group "${{ vars.PROD_RG }}" --image "${{ vars.ACR_LOGIN_SERVER }}/stacksync-frontend:${{ needs.docker-build-push.outputs.image_tag }}"
