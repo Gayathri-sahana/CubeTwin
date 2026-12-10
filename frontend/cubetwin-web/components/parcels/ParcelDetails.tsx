@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import type { Parcel } from "@/lib/types/parcel";
+import { formatDimensionsM } from "@/lib/utils/units";
 import StatusBadge from "./StatusBadge";
 
 export default function ParcelDetails({
@@ -13,9 +14,9 @@ export default function ParcelDetails({
     { label: "Destination", value: parcel.destination },
     {
       label: "Dimensions",
-      value: `${parcel.length} × ${parcel.width} × ${parcel.height} cm`,
+      value: formatDimensionsM(parcel.lengthM, parcel.widthM, parcel.heightM),
     },
-    { label: "Weight", value: `${parcel.weight} kg` },
+    { label: "Weight", value: `${parcel.weightKg} kg` },
     { label: "Delivery sequence", value: parcel.deliverySequence },
     { label: "Fragile", value: parcel.fragile ? "Yes" : "No" },
     { label: "Status", value: <StatusBadge status={parcel.status} /> },
@@ -55,7 +56,6 @@ export default function ParcelDetails({
             </div>
           ))}
         </dl>
-        <p className="mt-4 text-xs text-slate-500">Simulated sample data.</p>
       </aside>
     </div>
   );

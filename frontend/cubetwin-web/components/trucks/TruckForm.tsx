@@ -47,10 +47,10 @@ export default function TruckForm({ truck, onSave, onCancel }: TruckFormProps) {
   const [truckCode, setTruckCode] = useState(truck?.truckCode ?? "");
   const [registrationNumber, setRegistrationNumber] = useState(truck?.registrationNumber ?? "");
   const [truckType, setTruckType] = useState(truck?.truckType ?? "");
-  const [length, setLength] = useState(truck ? String(truck.length) : "");
-  const [width, setWidth] = useState(truck ? String(truck.width) : "");
-  const [height, setHeight] = useState(truck ? String(truck.height) : "");
-  const [capacity, setCapacity] = useState(truck ? String(truck.maxWeightCapacity) : "");
+  const [length, setLength] = useState(truck ? String(truck.lengthM) : "");
+  const [width, setWidth] = useState(truck ? String(truck.widthM) : "");
+  const [height, setHeight] = useState(truck ? String(truck.heightM) : "");
+  const [capacity, setCapacity] = useState(truck ? String(truck.maxWeightCapacityKg) : "");
   const [status, setStatus] = useState<TruckStatus>(truck?.status ?? "Available");
   const [errors, setErrors] = useState<FormErrors>({});
   const [saving, setSaving] = useState(false);
@@ -92,10 +92,10 @@ export default function TruckForm({ truck, onSave, onCancel }: TruckFormProps) {
         truckCode: truckCode.trim(),
         registrationNumber: registrationNumber.trim(),
         truckType: truckType.trim(),
-        length: Number(length),
-        width: Number(width),
-        height: Number(height),
-        maxWeightCapacity: Number(capacity),
+        lengthM: Number(length),
+        widthM: Number(width),
+        heightM: Number(height),
+        maxWeightCapacityKg: Number(capacity),
         status,
       });
     } catch (error) {

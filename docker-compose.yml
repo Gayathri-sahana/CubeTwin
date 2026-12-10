@@ -1,0 +1,102 @@
+services:
+  vision-service:
+    build:
+      context: ./vision-service
+      dockerfile: Dockerfile
+    environment:
+      VISION_DEVICE: cpu
+      VISION_API_KEY: ${VISION_API_KEY:-}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      UVICORN_TIMEOUT_KEEP_ALIVE: ${UVICORN_TIMEOUT_KEEP_ALIVE:-30}
+    volumes:
+      - vision-hf-cache:/opt/huggingface
+    # Intentionally NOT published to host ports; reachable only on internal stacksync-net.
+    expose:
+      - "8001"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - stacksync-net
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: CubeTwin.Api/Dockerfile
+    ports:
+      - "5113:5113"
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_HTTP_PORTS: "5113"
+      ConnectionStrings__DefaultConnection: ${SUPABASE_CONNECTION_STRING:-}
+      ControlTowerLlm__ApiKey: ${GEMINI_API_KEY:-}
+      ConveyorVision__StorageProvider: ${STORAGE_PROVIDER:-Local}
+      ConveyorVision__StoragePath: /app/App_Data/conveyor-vision-images
+      ConveyorVision__PythonServiceUrl: http://vision-service:8001
+      ConveyorVision__PythonApiKey: ${VISION_API_KEY:-}
+      DataProtection__KeyDirectory: /var/lib/cubetwin/dp-keys
+      DataProtection__CertificatePath: ${DP_CERT_PATH:-}
+      DataProtection__CertificatePassword: ${DP_CERT_PASSWORD:-}
+      Cors__AllowedOrigins__0: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
+      ForwardedHeaders__TrustContainerAppsProxy: "false"
+    volumes:
+      - backend-dp-keys:/var/lib/cubetwin/dp-keys
+      - backend-vision-images:/app/App_Data/conveyor-vision-images
+    depends_on:
+      vision-service:
+        condition: service_healthy
+    networks:
+      - stacksync-net
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend/cubetwin-web
+      dockerfile: Dockerfile
+      args:
+        API_INTERNAL_URL: http://backend:5113
+        NEXT_PUBLIC_SIGNALR_BASE_URL: ${NEXT_PUBLIC_SIGNALR_BASE_URL:-http://localhost:5113}
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      API_INTERNAL_URL: http://backend:5113
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - stacksync-net
+    restart: unless-stopped
+
+volumes:
+  vision-hf-cache:
+  backend-dp-keys:
+  backend-vision-images:
+
+networks:
+  stacksync-net:
+    driver: bridge

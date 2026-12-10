@@ -1,38 +1,50 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using CubeTwin.Api.Data;
 using CubeTwin.Api.DTOs;
 using CubeTwin.Api.Models;
+using CubeTwin.Api.Services;
+using CubeTwin.Api.Services.Auth;
 
 namespace CubeTwin.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Policy = AuthPolicies.OperationsStaffOrAdmin)]
 public class TrucksController : ControllerBase
 {
     private readonly CubeTwinDbContext _db;
+    private readonly IAlertService? _alerts;
+    private readonly IControlTowerNotificationService? _notifications;
+    private readonly IDriverService? _drivers;
 
-    public TrucksController(CubeTwinDbContext db)
+    public TrucksController(
+        CubeTwinDbContext db,
+        IControlTowerNotificationService? notifications = null,
+        IAlertService? alerts = null,
+        IDriverService? drivers = null)
     {
         _db = db;
+        _notifications = notifications;
+        _alerts = alerts;
+        _drivers = drivers;
     }
 
     // GET /api/trucks
     [HttpGet]
     public async Task<ActionResult<List<TruckResponse>>> GetAll()
     {
-        return await ToResponses(_db.Trucks.AsNoTracking())
-            .OrderBy(t => t.TruckCode)
-            .ToListAsync();
+        return await ToResponsesAsync(_db.Trucks.AsNoTracking().OrderBy(t => t.TruckCode));
     }
 
     // GET /api/trucks/{id}
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<TruckResponse>> GetById(Guid id)
     {
-        var truck = await ToResponses(_db.Trucks.AsNoTracking().Where(t => t.Id == id))
-            .FirstOrDefaultAsync();
+        var trucks = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == id));
+        var truck = trucks.FirstOrDefault();
         if (truck is null) return NotFound(NotFoundProblem(id));
 
         return truck;
@@ -40,6 +52,8 @@ public class TrucksController : ControllerBase
 
     // POST /api/trucks
     [HttpPost]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<TruckResponse>> Create(CreateTruckRequest request)
     {
         var invalid = CheckStatus(request);
@@ -67,12 +81,25 @@ public class TrucksController : ControllerBase
             throw;
         }
 
-        var response = await ToResponses(_db.Trucks.AsNoTracking().Where(t => t.Id == truck.Id)).FirstAsync();
-        return CreatedAtAction(nameof(GetById), new { id = truck.Id }, response);
+        var responses = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == truck.Id));
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "TruckCreated",
+                "Truck",
+                truck.Id,
+                $"Truck {truck.TruckCode} created.",
+                DateTime.UtcNow));
+        }
+
+        return CreatedAtAction(nameof(GetById), new { id = truck.Id }, responses[0]);
     }
 
     // PUT /api/trucks/{id}
     [HttpPut("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<ActionResult<TruckResponse>> Update(Guid id, UpdateTruckRequest request)
     {
         var invalid = CheckStatus(request);
@@ -87,14 +114,26 @@ public class TrucksController : ControllerBase
         var duplicate = await FindDuplicate(code, registration, id);
         if (duplicate is not null) return duplicate;
 
+        await using var transaction = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
+        if (_db.Database.IsRelational())
+        {
+            await _db.Database.ExecuteSqlRawAsync(
+                "SELECT 1 FROM trucks WHERE \"Id\" = {0} FOR UPDATE",
+                id);
+        }
+
         var parcels = await _db.Parcels
             .Where(p => p.TruckId == truck.TruckCode)
-            .Select(p => p.Weight)
+            .Select(p => new { p.Weight, p.Status })
             .ToListAsync();
 
-        // Parcels reference the truck by its code, so the code is locked while parcels use it.
+        // Parcels reference the truck by its code, so the code is locked while any parcel (including Delivered history) uses it.
         if (code != truck.TruckCode && parcels.Count > 0)
         {
+            if (transaction is not null) await transaction.RollbackAsync();
             return Conflict(new ProblemDetails
             {
                 Status = StatusCodes.Status409Conflict,
@@ -104,36 +143,117 @@ public class TrucksController : ControllerBase
             });
         }
 
-        // The new capacity must still hold the parcels already assigned.
-        var assignedWeight = parcels.Sum();
-        if (request.MaxWeightCapacity < assignedWeight)
+        // The new capacity must still hold the active (non-Delivered) parcels currently assigned.
+        var assignedWeight = parcels
+            .Where(p => p.Status != ParcelStatus.Delivered)
+            .Sum(p => p.Weight);
+        if (request.MaxWeightCapacityKg < assignedWeight)
         {
+            if (transaction is not null) await transaction.RollbackAsync();
             return Conflict(new ProblemDetails
             {
                 Status = StatusCodes.Status409Conflict,
                 Title = "Capacity too low",
                 Detail = $"Truck '{truck.TruckCode}' already carries {assignedWeight} kg. " +
-                         $"Max weight capacity cannot be set below that ({request.MaxWeightCapacity} kg requested)."
+                         $"Max weight capacity cannot be set below that ({request.MaxWeightCapacityKg} kg requested)."
             });
         }
 
+        // A truck cannot be moved to Maintenance while assigned to an active route.
+        if (request.Status == TruckStatus.Maintenance)
+        {
+            var activeRouteCode = await _db.Routes
+                .AsNoTracking()
+                .Where(r => r.TruckId == id &&
+                            (r.Status == RouteStatus.Planned || r.Status == RouteStatus.InProgress))
+                .Select(r => r.RouteCode)
+                .FirstOrDefaultAsync();
+
+            if (activeRouteCode is not null)
+            {
+                if (transaction is not null) await transaction.RollbackAsync();
+                return Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Truck has active route",
+                    Detail = $"Truck '{truck.TruckCode}' is assigned to active route '{activeRouteCode}' " +
+                             "and cannot be moved to Maintenance."
+                });
+            }
+        }
+
+        var capacityChanged = _alerts is not null && request.MaxWeightCapacityKg != truck.MaxWeightCapacity;
+        var previousStatus = truck.Status;
         CopyValues(request, truck);
         try
         {
             await _db.SaveChangesAsync();
+            if (capacityChanged)
+            {
+                await _alerts!.SyncTruckCapacityAlertAsync(truck.TruckCode);
+            }
+            if (transaction is not null)
+                await transaction.CommitAsync();
         }
         catch (DbUpdateException)
         {
+            if (transaction is not null)
+                await transaction.RollbackAsync();
+
             var raced = await FindDuplicate(code, registration, id);
             if (raced is not null) return raced;
             throw;
         }
 
-        return await ToResponses(_db.Trucks.AsNoTracking().Where(t => t.Id == id)).FirstAsync();
+        var responses = await ToResponsesAsync(_db.Trucks.AsNoTracking().Where(t => t.Id == id));
+
+        if (_notifications is not null)
+        {
+            var eventType = previousStatus != truck.Status ? "TruckStatusChanged" : "TruckUpdated";
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                eventType,
+                "Truck",
+                truck.Id,
+                $"Truck {truck.TruckCode} updated (status: {truck.Status}).",
+                DateTime.UtcNow));
+        }
+
+        return responses[0];
+    }
+
+    // GET /api/trucks/{id}/driver
+    [HttpGet("{id:guid}/driver")]
+    public async Task<ActionResult<TruckAssignedDriverResponse>> GetAssignedDriver(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var driverService = _drivers ?? new DriverService(_db);
+        var result = await driverService.GetTruckAssignedDriverAsync(id, cancellationToken);
+        if (result is null) return NotFound(NotFoundProblem(id));
+        return Ok(result);
+    }
+
+    // PUT /api/trucks/{id}/driver
+    [HttpPut("{id:guid}/driver")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
+    public async Task<ActionResult<TruckAssignedDriverResponse>> SetAssignedDriver(
+        Guid id,
+        AssignTruckDriverRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var driverService = _drivers ?? new DriverService(_db);
+        var result = await driverService.SetTruckDriverAsync(id, request.DriverId, cancellationToken);
+        if (!result.Succeeded)
+            return StatusCode(result.Error!.Status ?? StatusCodes.Status400BadRequest, result.Error);
+
+        return Ok(result.Value);
     }
 
     // DELETE /api/trucks/{id}
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = AuthPolicies.SupervisorOrAdmin)]
+    [ValidateCsrf]
     public async Task<IActionResult> Delete(Guid id)
     {
         var truck = await _db.Trucks.FirstOrDefaultAsync(t => t.Id == id);
@@ -176,28 +296,52 @@ public class TrucksController : ControllerBase
                 Detail = $"Truck '{truck.TruckCode}' cannot be deleted because it is referenced by existing parcel or route records."
             });
         }
+
+        if (_notifications is not null)
+        {
+            await _notifications.PublishAsync(new ControlTowerUpdateEvent(
+                "TruckDeleted",
+                "Truck",
+                truck.Id,
+                $"Truck {truck.TruckCode} deleted.",
+                DateTime.UtcNow));
+        }
         return NoContent();
     }
 
     // ----- helpers -----
 
-    // Adds the calculated fields (parcel count and weight) from the parcels table.
-    private static IQueryable<TruckResponse> ToResponses(IQueryable<Truck> trucks)
+    // Adds the calculated fields (parcel count and weight) from the parcels table
+    // and maps stored dimensions (m) to the API standard (mm).
+    private async Task<List<TruckResponse>> ToResponsesAsync(IQueryable<Truck> trucks)
     {
-        return trucks.Select(t => new TruckResponse
-        {
-            Id = t.Id,
-            TruckCode = t.TruckCode,
-            RegistrationNumber = t.RegistrationNumber,
-            TruckType = t.TruckType,
-            Length = t.Length,
-            Width = t.Width,
-            Height = t.Height,
-            MaxWeightCapacity = t.MaxWeightCapacity,
-            Status = t.Status,
-            ParcelCount = t.Parcels.Count(),
-            AssignedWeight = t.Parcels.Sum(p => p.Weight)
-        });
+        var rows = await trucks
+            .Select(t => new
+            {
+                Truck = t,
+                ParcelCount = t.Parcels.Count(p => p.Status != ParcelStatus.Delivered),
+                AssignedWeight = t.Parcels
+                    .Where(p => p.Status != ParcelStatus.Delivered)
+                    .Sum(p => p.Weight)
+            })
+            .ToListAsync();
+
+        var truckIds = rows.Select(r => r.Truck.Id).ToList();
+        var activeAssignments = truckIds.Count == 0
+            ? new Dictionary<Guid, DriverAssignment>()
+            : await _db.DriverAssignments
+                .AsNoTracking()
+                .Where(a => a.IsActive && truckIds.Contains(a.TruckId))
+                .Include(a => a.Driver)
+                .ToDictionaryAsync(a => a.TruckId);
+
+        return rows
+            .Select(r =>
+            {
+                activeAssignments.TryGetValue(r.Truck.Id, out var assignment);
+                return EntityMapper.ToResponse(r.Truck, r.ParcelCount, r.AssignedWeight, assignment);
+            })
+            .ToList();
     }
 
     private async Task<ActionResult?> FindDuplicate(string code, string registration, Guid? ignoreId)
@@ -226,14 +370,7 @@ public class TrucksController : ControllerBase
 
     private static void CopyValues(CreateTruckRequest request, Truck truck)
     {
-        truck.TruckCode = request.TruckCode.Trim().ToUpperInvariant();
-        truck.RegistrationNumber = request.RegistrationNumber.Trim();
-        truck.TruckType = request.TruckType.Trim();
-        truck.Length = request.Length;
-        truck.Width = request.Width;
-        truck.Height = request.Height;
-        truck.MaxWeightCapacity = request.MaxWeightCapacity;
-        truck.Status = request.Status!.Value;
+        EntityMapper.ApplyToEntity(request, truck);
     }
 
     // Rejects values that are not a real status (for example a number like 99).

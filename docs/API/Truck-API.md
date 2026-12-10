@@ -15,7 +15,7 @@ REST API for managing the simulated truck fleet. Base URL (development): `http:/
 | `length` | number (metres) | yes | Greater than 0 |
 | `width` | number (metres) | yes | Greater than 0 |
 | `height` | number (metres) | yes | Greater than 0 |
-| `maxWeightCapacity` | number (kg) | yes | Greater than 0 |
+| `maxWeightCapacityKg` | number (kg) | yes | Greater than 0 |
 | `status` | string | yes | `Available`, `InUse`, `Maintenance` |
 
 ### Calculated fields (response only)
@@ -26,7 +26,7 @@ Calculated from the parcels currently assigned to the truck. They are never stor
 |---|---|
 | `parcelCount` | Number of parcels assigned to the truck |
 | `assignedWeight` | Total weight (kg) of those parcels |
-| `remainingWeight` | `maxWeightCapacity - assignedWeight`, never below 0 |
+| `remainingWeight` | `maxWeightCapacityKg - assignedWeight`, never below 0 |
 
 ## Endpoints
 
@@ -50,7 +50,7 @@ Calculated from the parcels currently assigned to the truck. They are never stor
   "length": 6.1,
   "width": 2.4,
   "height": 2.5,
-  "maxWeightCapacity": 3500,
+  "maxWeightCapacityKg": 3500,
   "status": "Available"
 }
 ```
@@ -66,7 +66,7 @@ Response `201 Created`:
   "length": 6.1,
   "width": 2.4,
   "height": 2.5,
-  "maxWeightCapacity": 3500,
+  "maxWeightCapacityKg": 3500,
   "status": "Available",
   "parcelCount": 0,
   "assignedWeight": 0,
@@ -86,7 +86,7 @@ Response `201 Created`:
 | Registration number already used | Duplicate registration number |
 | Delete while parcels are assigned | Truck has assigned parcels |
 | Change `truckCode` while parcels are assigned | Truck code cannot be changed |
-| Lower `maxWeightCapacity` below the weight already assigned | Capacity too low |
+| Lower `maxWeightCapacityKg` below the weight already assigned | Capacity too low |
 
 Example:
 

@@ -10,13 +10,17 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { isSupervisorOrAdmin } from "@/lib/utils/auth-helpers";
 import {
   createParcel,
   deleteParcel,
   getParcels,
   updateParcel,
 } from "@/lib/api/parcels";
+import { type ParcelSaveWorkflowResult } from "@/lib/utils/parcel-route-workflow";
 import { parcelStatuses, type Parcel, type ParcelInput, type ParcelStatus } from "@/lib/types/parcel";
+import { formatDimensionsM } from "@/lib/utils/units";
 import StatusBadge from "@/components/parcels/StatusBadge";
 import ParcelForm from "@/components/parcels/ParcelForm";
 import ParcelDetails from "@/components/parcels/ParcelDetails";
@@ -25,7 +29,24 @@ function errorText(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
+function getParcelDeleteBlockReason(parcel: Parcel): string | null {
+  if (parcel.status === "Delivered") {
+    return "Delivered parcels cannot be deleted and are retained permanently for delivery history.";
+  }
+  if (parcel.status !== "Received") {
+    return `Parcels with status ${parcel.status} cannot be deleted. Only unassigned Received parcels can be deleted.`;
+  }
+  if (parcel.routeStopId || parcel.routeId) {
+    const routeLabel = parcel.routeCode ? `route ${parcel.routeCode}` : "a route stop";
+    return `Assigned to ${routeLabel} — cannot delete while assigned to a route stop.`;
+  }
+  return null;
+}
+
 export default function ParcelsPage() {
+  const { user } = useAuth();
+  const canDeleteParcels = isSupervisorOrAdmin(user);
+
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -89,7 +110,8 @@ export default function ParcelsPage() {
       query === "" ||
       p.trackingNumber.toLowerCase().includes(query) ||
       p.destination.toLowerCase().includes(query) ||
-      (p.truckId ?? "").toLowerCase().includes(query);
+      (p.truckId ?? "").toLowerCase().includes(query) ||
+      (p.routeCode ?? "").toLowerCase().includes(query);
     const matchesStatus = statusFilter === "All" || p.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
@@ -109,26 +131,43 @@ export default function ParcelsPage() {
     setEditingParcel(null);
   }
 
-  // Called by the form. If this throws, the form stays open and shows the error.
-  async function saveParcel(input: ParcelInput) {
+  // Called by the form. Atomic backend persistence for parcel + routeStopParcel via POST/PUT /api/parcels.
+  async function saveParcel(
+    input: ParcelInput,
+  ): Promise<ParcelSaveWorkflowResult | void> {
     if (editingParcel) {
       await updateParcel(editingParcel.id, input);
       showSuccess(`Parcel ${input.trackingNumber} updated.`);
-    } else {
-      await createParcel(input);
-      showSuccess(`Parcel ${input.trackingNumber} added.`);
+      closeForm();
+      await loadParcels();
+      return { status: "completed", parcel: editingParcel, routeAssigned: Boolean(input.routeId) };
     }
+
+    const created = await createParcel(input);
+    showSuccess(
+      created.routeCode
+        ? `Parcel ${created.trackingNumber} added and assigned to ${created.routeCode}.`
+        : `Parcel ${created.trackingNumber} added.`,
+    );
     closeForm();
     await loadParcels();
+    return { status: "completed", parcel: created, routeAssigned: Boolean(created.routeId) };
+  }
+
+  async function handleRecoveryResolved() {
+    closeForm();
+    await loadParcels();
+    showSuccess("Parcel list updated.");
   }
 
   function askDelete(parcel: Parcel) {
+    if (!canDeleteParcels || getParcelDeleteBlockReason(parcel)) return;
     setDeleteError("");
     setDeletingParcel(parcel);
   }
 
   async function confirmDelete() {
-    if (!deletingParcel || deleting) return;
+    if (!deletingParcel || deleting || deleteError) return;
     setDeleting(true);
     setDeleteError("");
     try {
@@ -157,7 +196,7 @@ export default function ParcelsPage() {
             Parcel Management
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            View, search, and manage simulated parcel records.
+            View, search, and manage parcel records.
           </p>
         </div>
         <button
@@ -258,12 +297,13 @@ export default function ParcelsPage() {
               <thead>
                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
                   <th className="py-2 pr-4 font-medium">Tracking Number</th>
+                  <th className="py-2 pr-4 font-medium">Truck</th>
+                  <th className="py-2 pr-4 font-medium">Route ID</th>
                   <th className="py-2 pr-4 font-medium">Destination</th>
+                  <th className="py-2 pr-4 font-medium">Stop Sequence</th>
                   <th className="py-2 pr-4 font-medium">Dimensions</th>
                   <th className="py-2 pr-4 font-medium">Weight</th>
-                  <th className="py-2 pr-4 font-medium">Delivery Seq.</th>
                   <th className="py-2 pr-4 font-medium">Status</th>
-                  <th className="py-2 pr-4 font-medium">Truck</th>
                   <th className="py-2 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -284,16 +324,37 @@ export default function ParcelsPage() {
                         </span>
                       )}
                     </td>
-                    <td className="py-3 pr-4 text-slate-700">{p.destination}</td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
-                      {p.length} × {p.width} × {p.height} cm
-                    </td>
-                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{p.weight} kg</td>
-                    <td className="py-3 pr-4 text-slate-700">{p.deliverySequence}</td>
-                    <td className="py-3 pr-4"><StatusBadge status={p.status} /></td>
                     <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
                       {p.truckId ?? <span className="text-slate-400">Unassigned</span>}
                     </td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {p.routeCode ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
+                          {p.routeCode}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Unassigned</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-slate-700">
+                      {p.routeId ? (
+                        p.destination
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-slate-700">
+                      {p.routeStopSequence ? (
+                        `#${p.routeStopSequence}${p.routeStopName ? ` · ${p.routeStopName}` : ""}`
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">
+                      {formatDimensionsM(p.lengthM, p.widthM, p.heightM)}
+                    </td>
+                    <td className="whitespace-nowrap py-3 pr-4 text-slate-700">{p.weightKg} kg</td>
+                    <td className="py-3 pr-4"><StatusBadge status={p.status} /></td>
                     <td className="py-3">
                       <div className="flex justify-end gap-1">
                         <button
@@ -304,14 +365,21 @@ export default function ParcelsPage() {
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => askDelete(p)}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Delete ${p.trackingNumber}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {canDeleteParcels && (() => {
+                          const deleteBlockReason = getParcelDeleteBlockReason(p);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => askDelete(p)}
+                              disabled={Boolean(deleteBlockReason)}
+                              title={deleteBlockReason ?? `Delete ${p.trackingNumber}`}
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+                              aria-label={`Delete ${p.trackingNumber}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -329,6 +397,7 @@ export default function ParcelsPage() {
           parcel={editingParcel}
           existingParcels={parcels}
           onSave={saveParcel}
+          onRecoveryResolved={handleRecoveryResolved}
           onCancel={closeForm}
         />
       )}
@@ -337,7 +406,7 @@ export default function ParcelsPage() {
         <ParcelDetails parcel={viewingParcel} onClose={() => setViewingParcel(null)} />
       )}
 
-      {deletingParcel && (
+      {canDeleteParcels && deletingParcel && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="absolute inset-0 bg-slate-900/50"
@@ -362,20 +431,25 @@ export default function ParcelsPage() {
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeletingParcel(null)}
+                onClick={() => {
+                  setDeletingParcel(null);
+                  setDeleteError("");
+                }}
                 disabled={deleting}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
               >
-                Cancel
+                {deleteError ? "Close" : "Cancel"}
               </button>
-              <button
-                type="button"
-                onClick={confirmDelete}
-                disabled={deleting}
-                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {deleting ? "Deleting..." : "Delete"}
-              </button>
+              {!deleteError && (
+                <button
+                  type="button"
+                  onClick={confirmDelete}
+                  disabled={deleting}
+                  className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {deleting ? "Deleting..." : "Delete"}
+                </button>
+              )}
             </div>
           </div>
         </div>

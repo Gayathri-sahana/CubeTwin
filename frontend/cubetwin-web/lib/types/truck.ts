@@ -1,3 +1,5 @@
+import type { DriverLicenceStatus } from "@/lib/types/driver";
+
 export const truckStatuses = ["Available", "InUse", "Maintenance"] as const;
 
 export type TruckStatus = (typeof truckStatuses)[number];
@@ -15,19 +17,33 @@ export type Truck = {
   truckCode: string; // e.g. TRK-104
   registrationNumber: string;
   truckType: string;
-  length: number; // metres
-  width: number; // metres
-  height: number; // metres
-  maxWeightCapacity: number; // kg
+  lengthM: number; // m (canonical API standard)
+  widthM: number; // m (canonical API standard)
+  heightM: number; // m (canonical API standard)
+  maxWeightCapacityKg: number; // kg (API standard)
   status: TruckStatus;
   // Calculated by the backend from the assigned parcels. Never calculated in the frontend.
   parcelCount: number;
   assignedWeight: number; // kg
   remainingWeight: number; // kg
+  // Active one-to-one driver assignment (null when unassigned).
+  assignedDriverId?: string | null;
+  assignedDriverCode?: string | null;
+  assignedDriverName?: string | null;
+  assignedDriverPhoneNumber?: string | null;
+  assignedDriverLicenceStatus?: DriverLicenceStatus | null;
 };
 
 // Data sent to the API when creating or updating a truck.
 export type TruckInput = Omit<
   Truck,
-  "id" | "parcelCount" | "assignedWeight" | "remainingWeight"
+  | "id"
+  | "parcelCount"
+  | "assignedWeight"
+  | "remainingWeight"
+  | "assignedDriverId"
+  | "assignedDriverCode"
+  | "assignedDriverName"
+  | "assignedDriverPhoneNumber"
+  | "assignedDriverLicenceStatus"
 >;

@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
 import {
   Area,
   AreaChart,
@@ -9,33 +11,104 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-
-type HourlyParcels = {
-  hour: string;
-  parcels: number;
-};
-
-// Fixed simulated data (sums to 1,284 parcels, matching the KPI card).
-const hourlyData: HourlyParcels[] = [
-  { hour: "06:00", parcels: 80 },
-  { hour: "07:00", parcels: 112 },
-  { hour: "08:00", parcels: 145 },
-  { hour: "09:00", parcels: 188 },
-  { hour: "10:00", parcels: 220 },
-  { hour: "11:00", parcels: 251 },
-  { hour: "12:00", parcels: 288 },
-];
+import { getParcelAnalytics } from "@/lib/api/reports";
+import {
+  mapDailyTrendsForChart,
+  summarizeTrendCounts,
+  type DashboardTrendPoint,
+} from "@/lib/utils/dashboard-overview";
 
 export default function ParcelTrendsChart() {
+  const [points, setPoints] = useState<DashboardTrendPoint[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    getParcelAnalytics()
+      .then((res) => {
+        if (!active) return;
+        setPoints(mapDailyTrendsForChart(res.dailyIntakeTrends));
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof Error ? err.message : "Could not load parcel trends.",
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadNonce]);
+
+  function handleRetry() {
+    setLoading(true);
+    setError("");
+    setReloadNonce((n) => n + 1);
+  }
+
+  if (loading) {
+    return (
+      <div className="flex h-64 items-center justify-center gap-2 text-sm text-slate-500">
+        <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+        Loading daily parcel trends...
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="flex h-64 flex-col items-center justify-center rounded-lg border border-red-200 bg-red-50 px-4 text-center"
+      >
+        <AlertCircle className="h-6 w-6 text-red-500" />
+        <p className="mt-2 text-sm font-medium text-red-800">
+          Could not load parcel trends
+        </p>
+        <p className="mt-1 text-xs text-red-700">{error}</p>
+        <button
+          type="button"
+          onClick={handleRetry}
+          className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (points.length === 0) {
+    return (
+      <div className="flex h-64 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 text-center">
+        <p className="text-sm font-medium text-slate-700">
+          No parcel intake trend data recorded yet
+        </p>
+        <p className="mt-1 text-xs text-slate-500">
+          Daily parcel intake and delivery trends will appear here once parcels are registered.
+        </p>
+      </div>
+    );
+  }
+
+  const { totalIntake, totalDelivered } = summarizeTrendCounts(points);
+
   return (
     <div>
       <p className="-mt-2 mb-4 text-xs text-slate-500">
-        Simulated hourly parcels processed · 1,284 total
+        Live daily parcel intake from Supabase · {totalIntake} registered · {totalDelivered} delivered across {points.length} day{points.length === 1 ? "" : "s"}
       </p>
       <div className="h-64 w-full">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart
-            data={hourlyData}
+            data={points}
             margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
           >
             <defs>
@@ -46,7 +119,7 @@ export default function ParcelTrendsChart() {
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
             <XAxis
-              dataKey="hour"
+              dataKey="label"
               tick={{ fontSize: 12, fill: "#64748b" }}
               tickLine={false}
               axisLine={{ stroke: "#e2e8f0" }}
@@ -60,8 +133,11 @@ export default function ParcelTrendsChart() {
               allowDecimals={false}
             />
             <Tooltip
-              formatter={(value) => [`${value} parcels`, "Processed"]}
-              labelFormatter={(label) => `Hour: ${label}`}
+              formatter={(value, name) => [
+                `${value} parcels`,
+                name === "intakeCount" ? "Intake" : "Delivered",
+              ]}
+              labelFormatter={(label) => `Date: ${label}`}
               contentStyle={{
                 borderRadius: 8,
                 border: "1px solid #e2e8f0",
@@ -70,7 +146,7 @@ export default function ParcelTrendsChart() {
             />
             <Area
               type="monotone"
-              dataKey="parcels"
+              dataKey="intakeCount"
               stroke="#2563eb"
               strokeWidth={2}
               fill="url(#parcelFill)"

@@ -1,0 +1,34 @@
+# Environment files and secrets
+.env
+.env.*
+!.env.compose.example
+*.pfx
+*.pem
+*.key
+
+# Python
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+*.py[cod]
+
+# Node
+**/node_modules/
+**/.next/
+**/out/
+
+# .NET
+**/bin/
+**/obj/
+
+# Local parcel images and application data
+backend/CubeTwin.Api/App_Data/conveyor-vision-images/
+
+# OS/editor
+.DS_Store
+.vscode/
+.idea/
+
+# StackSync local files
+/vision-service/.venv/
+/backend/CubeTwin.Api/App_Data/conveyor-vision-images/

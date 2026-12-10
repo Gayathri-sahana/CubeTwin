@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "value": "eastus2"
+    },
+    "environmentName": {
+      "value": "prod"
+    },
+    "workloadName": {
+      "value": "stacksync"
+    },
+    "imageTag": {
+      "value": "latest"
+    },
+    "supabaseConnectionString": {
+      "value": "REPLACE_WITH_KEY_VAULT_OR_CI_SECRET"
+    },
+    "geminiApiKey": {
+      "value": "REPLACE_WITH_KEY_VAULT_OR_CI_SECRET"
+    },
+    "visionApiKey": {
+      "value": "REPLACE_WITH_KEY_VAULT_OR_CI_SECRET"
+    },
+    "dataProtectionCertPfxBase64": {
+      "value": "REPLACE_WITH_BASE64_PFX_CERT"
+    },
+    "dataProtectionCertPassword": {
+      "value": "REPLACE_WITH_CERT_PASSWORD"
+    },
+    "frontendCustomOrigin": {
+      "value": ""
+    }
+  }
+}
