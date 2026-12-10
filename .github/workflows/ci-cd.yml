@@ -45,6 +45,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      - name: Install OpenCvSharp native Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgomp1
       - run: dotnet restore CubeTwin.Api/CubeTwin.Api.csproj
       - run: dotnet test CubeTwin.Api.Tests/CubeTwin.Api.Tests.csproj --configuration Release
       - run: dotnet publish CubeTwin.Api/CubeTwin.Api.csproj --configuration Release --no-restore -o ./publish

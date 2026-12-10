@@ -15,8 +15,8 @@ WORKDIR /app
 ENV ASPNETCORE_HTTP_PORTS=5113 \
     DOTNET_EnableDiagnostics=0
 
-# Install curl for container HEALTHCHECK and prepare non-root directories
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# Install curl for container HEALTHCHECK, libgomp1 for OpenCvSharp native Linux runtime, and prepare non-root directories
+RUN apt-get update && apt-get install -y --no-install-recommends curl libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/cubetwin/dp-keys /var/secrets/dataprotection /app/App_Data/conveyor-vision-images \
     && chown -R app:app /var/lib/cubetwin /var/secrets/dataprotection /app
